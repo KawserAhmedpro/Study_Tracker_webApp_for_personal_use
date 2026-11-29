@@ -344,9 +344,6 @@ export function initTimer() {
       }
     });
   }
-      }
-    });
-  }
 
   // Stop button handler
   const stopBtn = document.getElementById('btn-timer-stop');

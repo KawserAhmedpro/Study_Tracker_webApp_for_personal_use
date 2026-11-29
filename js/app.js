@@ -419,8 +419,16 @@ class App {
   }
 }
 
-// Bootstrap application on DOM ready
-document.addEventListener('DOMContentLoaded', () => {
-  window.__studyTrackerApp = new App();
-  window.__studyTrackerApp.init();
-});
+// Bootstrap application on DOM ready or immediately if already loaded
+function bootstrap() {
+  if (!window.__studyTrackerApp) {
+    window.__studyTrackerApp = new App();
+    window.__studyTrackerApp.init();
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrap);
+} else {
+  bootstrap();
+}
