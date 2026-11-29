@@ -3,7 +3,7 @@
  * Provides offline application shell caching while letting Firebase Auth and Firestore communicate directly with Google Cloud.
  */
 
-const CACHE_NAME = 'studytracker-firebase-v2';
+const CACHE_NAME = 'studytracker-firebase-v3';
 
 const PRECACHE_ASSETS = [
   './',
@@ -84,6 +84,12 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   // Only handle GET requests
   if (event.request.method !== 'GET') return;
@@ -101,40 +107,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Network-First strategy with Cache Fallback:
+  // Guarantees all clients instantly receive fresh code without hard-refreshing,
+  // while retaining full offline capability if disconnected.
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        // Cache hit: Return cached response immediately while revalidating in background
-        fetch(event.request)
-          .then((networkResponse) => {
-            if (networkResponse && networkResponse.status === 200) {
-              caches.open(CACHE_NAME).then((cache) => {
-                cache.put(event.request, networkResponse);
-              });
-            }
-          })
-          .catch(() => {});
-
-        return cachedResponse;
-      }
-
-      // Cache miss: Fetch from network
-      return fetch(event.request)
-        .then((networkResponse) => {
-          if (!networkResponse || networkResponse.status !== 200 || networkResponse.type !== 'basic') {
-            return networkResponse;
-          }
+    fetch(event.request)
+      .then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
           const responseToCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => {
             cache.put(event.request, responseToCache);
           });
-          return networkResponse;
-        })
-        .catch(() => {
+        }
+        return networkResponse;
+      })
+      .catch(() => {
+        return caches.match(event.request).then((cachedResponse) => {
+          if (cachedResponse) {
+            return cachedResponse;
+          }
           if (event.request.mode === 'navigate') {
             return caches.match('./index.html');
           }
         });
-    })
+      })
   );
 });
