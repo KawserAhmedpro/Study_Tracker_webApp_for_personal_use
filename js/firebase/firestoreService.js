@@ -42,14 +42,16 @@ export async function getUserProfile(userId) {
   const userRef = doc(db, 'users', uid);
   const snap = await getDoc(userRef);
   if (snap.exists()) {
-    return { id: snap.id, ...snap.data() };
+    const data = snap.data();
+    return { id: snap.id, uid: data.uid || snap.id, ...data };
   }
   // Fallback to legacy path users/{userId}/profile/main if present
   try {
     const legacyRef = doc(db, 'users', uid, 'profile', 'main');
     const legacySnap = await getDoc(legacyRef);
     if (legacySnap.exists()) {
-      return { id: legacySnap.id, ...legacySnap.data() };
+      const legacyData = legacySnap.data();
+      return { id: legacySnap.id, uid: legacyData.uid || snap.id, ...legacyData };
     }
   } catch (_) {}
   return null;
@@ -116,6 +118,9 @@ export async function syncUserProfileOnSignIn(user, defaultProvider = 'password'
     const updates = {
       lastLoginAt: now
     };
+    if (!existing.uid) {
+      updates.uid = user.uid;
+    }
     if ((user.displayName || extraData.displayName) && !existing.displayName) {
       updates.displayName = extraData.displayName || user.displayName;
     }
