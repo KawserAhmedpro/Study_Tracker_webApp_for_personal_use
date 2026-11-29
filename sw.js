@@ -3,7 +3,7 @@
  * Provides offline application shell caching while letting Firebase Auth and Firestore communicate directly with Google Cloud.
  */
 
-const CACHE_NAME = 'studytracker-firebase-v3';
+const CACHE_NAME = 'studytracker-firebase-v4';
 
 const PRECACHE_ASSETS = [
   './',

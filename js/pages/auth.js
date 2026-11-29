@@ -10,7 +10,8 @@ import {
   loginWithEmail,
   signInWithGoogle,
   sendPasswordReset,
-  formatAuthError
+  formatAuthError,
+  isInAppBrowser
 } from '../firebase/firebaseAuth.js';
 import { escapeHtml } from '../utils/formatUtils.js';
 
@@ -45,6 +46,14 @@ export function renderLogin() {
         <div class="auth-tabs">
           <a href="#/login" class="auth-tab-btn active">Sign In</a>
           <a href="#/signup" class="auth-tab-btn">Create Account</a>
+        </div>
+
+        <div id="inapp-browser-banner" class="inapp-browser-banner" style="display: none;">
+          <span class="inapp-icon">💡</span>
+          <div>
+            <strong>মেসেঞ্জার বা ইন-অ্যাপ ব্রাউজার সনাক্ত হয়েছে:</strong><br>
+            Google Sign-In করতে উপরের <strong>···</strong> ট্যাপ করে <strong>Open in Chrome</strong> বা <strong>Open in Safari</strong> সিলেক্ট করুন, অথবা নিচে Email ও Password ব্যবহার করুন।
+          </div>
         </div>
 
         <div id="auth-alert" class="auth-alert auth-alert-error" role="alert">
@@ -127,6 +136,14 @@ export function renderSignup() {
         <div class="auth-tabs">
           <a href="#/login" class="auth-tab-btn">Sign In</a>
           <a href="#/signup" class="auth-tab-btn active">Create Account</a>
+        </div>
+
+        <div id="inapp-browser-banner" class="inapp-browser-banner" style="display: none;">
+          <span class="inapp-icon">💡</span>
+          <div>
+            <strong>মেসেঞ্জার বা ইন-অ্যাপ ব্রাউজার সনাক্ত হয়েছে:</strong><br>
+            Google Sign-In করতে উপরের <strong>···</strong> ট্যাপ করে <strong>Open in Chrome</strong> বা <strong>Open in Safari</strong> সিলেক্ট করুন, অথবা নিচে Email ও Password ব্যবহার করুন।
+          </div>
         </div>
 
         <div id="auth-alert" class="auth-alert auth-alert-error" role="alert">
@@ -282,6 +299,11 @@ export function initLogin() {
   const form = document.getElementById('login-form');
   if (!form) return;
 
+  if (isInAppBrowser()) {
+    const banner = document.getElementById('inapp-browser-banner');
+    if (banner) banner.style.display = 'flex';
+  }
+
   const emailInput = document.getElementById('login-email');
   const passwordInput = document.getElementById('login-password');
   const rememberCheckbox = document.getElementById('login-remember');
@@ -358,6 +380,11 @@ export function initLogin() {
 export function initSignup() {
   const form = document.getElementById('signup-form');
   if (!form) return;
+
+  if (isInAppBrowser()) {
+    const banner = document.getElementById('inapp-browser-banner');
+    if (banner) banner.style.display = 'flex';
+  }
 
   const nameInput = document.getElementById('signup-name');
   const emailInput = document.getElementById('signup-email');

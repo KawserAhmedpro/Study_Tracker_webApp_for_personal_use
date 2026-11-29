@@ -65,6 +65,11 @@ export function formatAuthError(error) {
       return 'This domain (or localhost) is not authorized in Firebase Console. Add it in Authentication > Settings > Authorized domains.';
     case 'auth/api-key-not-valid.-please-pass-a-valid-api-key.':
       return 'Invalid Firebase API key. Please verify your project credentials in firebaseConfig.js.';
+    case 'auth/in-app-browser':
+      return 'মেসেঞ্জার বা ইনস্টাগ্রাম ব্রাউজারে Google Sign-In কাজ করে না। অনুগ্রহ করে উপরের ৩টি ডট (...) চেপে "Open in Chrome" বা "Open in Safari" করুন, অথবা নিচে Email ও Password দিয়ে সাইন ইন করুন।';
+    case 'auth/invalid-initial-state':
+    case 'auth/missing-initial-state':
+      return 'ব্রাউজারে সেশন স্টেট সংরক্ষিত না থাকায় সাইন-ইন সম্পন্ন হয়নি। অনুগ্রহ করে মূল ব্রাউজারে (Chrome বা Safari) সাইটটি ওপেন করুন।';
     default:
       return error.message || 'Authentication failed. Please try again.';
   }
@@ -144,12 +149,29 @@ export async function loginWithEmail(email, password, rememberMe = true) {
 }
 
 /**
+ * Detects if the current environment is an In-App Browser (e.g. Facebook Messenger, Instagram, TikTok)
+ * where third-party OAuth popups and redirects fail due to partitioned storage.
+ * @returns {boolean}
+ */
+export function isInAppBrowser() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || navigator.vendor || window.opera || '';
+  return /(FBAN|FBAV|FB_IAB|FB4A|FBIOS|Messenger|Instagram|Line|MicroMessenger|musical_ly|BytedanceWebview|Snapchat)/i.test(ua);
+}
+
+/**
  * Sign in or sign up with Google.
  * Uses signInWithPopup, falling back to signInWithRedirect when popups are blocked.
  * Stores / updates user profile in Cloud Firestore users/{uid}.
  * @returns {Promise<Object|null>} user (or null if redirecting)
  */
 export async function signInWithGoogle() {
+  if (isInAppBrowser()) {
+    const err = new Error('In-app browsers do not support Google Sign-In.');
+    err.code = 'auth/in-app-browser';
+    throw err;
+  }
+
   const provider = new GoogleAuthProvider();
   provider.addScope('profile');
   provider.addScope('email');
@@ -168,6 +190,11 @@ export async function signInWithGoogle() {
   } catch (error) {
     // If popup was blocked by browser or is unsupported in the current context
     if (error.code === 'auth/popup-blocked') {
+      if (isInAppBrowser()) {
+        const err = new Error('In-app browsers do not support Google Sign-In.');
+        err.code = 'auth/in-app-browser';
+        throw err;
+      }
       console.warn('Popup blocked by browser. Falling back to signInWithRedirect...');
       await signInWithRedirect(auth, provider);
       return null;
@@ -235,6 +262,7 @@ export default {
   signUpWithEmail,
   loginWithEmail,
   signInWithGoogle,
+  isInAppBrowser,
   checkRedirectResult,
   sendPasswordReset,
   logOut,
