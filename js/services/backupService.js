@@ -1,11 +1,27 @@
 /**
- * StudyTracker — Backup & Restore (Export / Import) Service
- * Safe JSON backup export and validated Merge/Replace import.
+ * StudyTracker — Backup & Restore (Export / Import) Service (Cloud Firestore)
+ * Safe JSON backup export and validated Merge/Replace import via Firestore.
  */
 
-import { getAll, putMany, put, clear, STORES, DEFAULT_SETTINGS } from '../db/database.js';
-import { validateSubject, validateSession, validateSettings, validatePlannedTask, DB_VERSION } from '../db/schema.js';
+import {
+  getAllSubjects,
+  getSettings,
+  saveSettings,
+  getAllSessions,
+  getAllPlannedTasks,
+  clearUserCollections,
+  batchSaveRecords
+} from '../firebase/firestoreService.js';
+import {
+  validateSubject,
+  validateSession,
+  validateSettings,
+  validatePlannedTask,
+  DEFAULT_SETTINGS
+} from '../models/validators.js';
 import { getLocalDateString } from '../utils/dateUtils.js';
+
+export const SCHEMA_VERSION = 2;
 
 /**
  * Triggers a global notification when backup alters data.
@@ -18,29 +34,26 @@ function notifyDataRestored() {
 }
 
 /**
- * Exports all user data to a downloadable JSON backup file.
+ * Exports all authenticated user data to a downloadable JSON backup file.
  * @returns {Promise<{ filename: string, subjectsCount: number, sessionsCount: number, tasksCount: number }>}
  */
 export async function exportBackup() {
-  const [subjects, studySessions, settingsList, plannedTasks] = await Promise.all([
-    getAll(STORES.SUBJECTS),
-    getAll(STORES.SESSIONS),
-    getAll(STORES.SETTINGS),
-    getAll(STORES.PLANNED_TASKS)
+  const [subjects, studySessions, settings, plannedTasks] = await Promise.all([
+    getAllSubjects({ includeArchived: true }),
+    getAllSessions(),
+    getSettings(),
+    getAllPlannedTasks()
   ]);
-
-  const settings = (settingsList && settingsList.length > 0)
-    ? settingsList[0]
-    : { ...DEFAULT_SETTINGS };
 
   const backupData = {
     appName: 'StudyTracker',
-    schemaVersion: DB_VERSION,
+    platform: 'firebase-firestore',
+    schemaVersion: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     subjects: subjects || [],
     studySessions: studySessions || [],
     plannedTasks: plannedTasks || [],
-    settings
+    settings: settings || { ...DEFAULT_SETTINGS }
   };
 
   const jsonStr = JSON.stringify(backupData, null, 2);
@@ -71,7 +84,7 @@ export async function exportBackup() {
 
 /**
  * Validates a parsed backup object.
- * Protects IndexedDB against malformed or corrupt files.
+ * Protects database against malformed or corrupt files.
  * @param {any} data
  * @returns {{ valid: boolean, errors: string[], summary?: Object, cleanData?: Object }}
  */
@@ -130,9 +143,10 @@ export function validateBackupData(data) {
         id: sess.id,
         subjectId: sess.subjectId,
         topic: (sess.topic || '').trim(),
+        taskId: sess.taskId || null,
         startTime: new Date(sess.startTime).toISOString(),
         endTime: new Date(sess.endTime).toISOString(),
-        duration: Math.max(1, Math.round(Number(sess.duration))),
+        duration: Math.max(0, Math.round(Number(sess.duration))),
         date: sess.date,
         notes: (sess.notes || '').trim(),
         createdAt: sess.createdAt || new Date().toISOString(),
@@ -178,8 +192,7 @@ export function validateBackupData(data) {
     if (sRes.valid) {
       validSettings = {
         ...DEFAULT_SETTINGS,
-        ...data.settings,
-        id: 'app_settings'
+        ...data.settings
       };
     }
   }
@@ -208,7 +221,8 @@ export function validateBackupData(data) {
 }
 
 /**
- * Executes the data import into IndexedDB.
+ * Executes data import into Cloud Firestore.
+ * Supports 'replace' and 'merge' modes.
  * @param {Object} options
  * @param {Object} options.cleanData - Validated backup data
  * @param {'merge'|'replace'} [options.mode='merge']
@@ -222,26 +236,26 @@ export async function importBackup({ cleanData, mode = 'merge' }) {
   const { subjects, studySessions, settings, plannedTasks = [] } = cleanData;
 
   if (mode === 'replace') {
-    // 1. Full Replace Mode: Clear existing records safely and write new data
-    await clear(STORES.SUBJECTS);
-    await clear(STORES.SESSIONS);
-    await clear(STORES.ACTIVE_SESSION);
-    await clear(STORES.PLANNED_TASKS);
+    // 1. Full Replace Mode: Clear user collections and write new records
+    await clearUserCollections();
 
-    await putMany(STORES.SUBJECTS, subjects);
-    await putMany(STORES.SESSIONS, studySessions);
+    if (subjects.length > 0) {
+      await batchSaveRecords('subjects', subjects);
+    }
+    if (studySessions.length > 0) {
+      await batchSaveRecords('studySessions', studySessions);
+    }
     if (plannedTasks.length > 0) {
-      await putMany(STORES.PLANNED_TASKS, plannedTasks);
+      await batchSaveRecords('plannedTasks', plannedTasks);
     }
     if (settings) {
-      await put(STORES.SETTINGS, settings);
+      await saveSettings(settings);
     }
-
   } else {
     // 2. Merge Mode: Deterministic ID-based upsert without duplicate creation
-    const existingSubjects = await getAll(STORES.SUBJECTS);
-    const existingSessions = await getAll(STORES.SESSIONS);
-    const existingTasks = await getAll(STORES.PLANNED_TASKS);
+    const existingSubjects = await getAllSubjects({ includeArchived: true });
+    const existingSessions = await getAllSessions();
+    const existingTasks = await getAllPlannedTasks();
 
     const subjectIdMap = new Map(); // Old ID -> Effective ID
     const existingSubByName = new Map(existingSubjects.map((s) => [s.name.toLowerCase(), s]));
@@ -253,7 +267,6 @@ export async function importBackup({ cleanData, mode = 'merge' }) {
 
     for (const sub of subjects) {
       if (existingSubById.has(sub.id)) {
-        // Exists by ID: Update if incoming is newer or preserve
         subjectIdMap.set(sub.id, sub.id);
         const existing = existingSubById.get(sub.id);
         const incomingUpdated = new Date(sub.updatedAt || 0).getTime();
@@ -262,11 +275,9 @@ export async function importBackup({ cleanData, mode = 'merge' }) {
           subjectsToSave.push(sub);
         }
       } else if (existingSubByName.has(sub.name.toLowerCase())) {
-        // Exists with same name: Map to existing ID to prevent duplicate subject
         const existing = existingSubByName.get(sub.name.toLowerCase());
         subjectIdMap.set(sub.id, existing.id);
       } else if (!seenSubjectNames.has(sub.name.toLowerCase()) && !seenSubjectIds.has(sub.id)) {
-        // Brand new subject
         subjectIdMap.set(sub.id, sub.id);
         seenSubjectNames.add(sub.name.toLowerCase());
         seenSubjectIds.add(sub.id);
@@ -289,7 +300,6 @@ export async function importBackup({ cleanData, mode = 'merge' }) {
       };
 
       if (existingSessionById.has(sess.id)) {
-        // Existing ID: update if newer, otherwise preserve existing local session
         const existing = existingSessionById.get(sess.id);
         const incomingUpdated = new Date(sess.updatedAt || 0).getTime();
         const existingUpdated = new Date(existing.updatedAt || 0).getTime();
@@ -297,16 +307,15 @@ export async function importBackup({ cleanData, mode = 'merge' }) {
           sessionsToSave.push(preparedSession);
         }
       } else {
-        // New ID: insert
         sessionsToSave.push(preparedSession);
       }
     }
 
     if (subjectsToSave.length > 0) {
-      await putMany(STORES.SUBJECTS, subjectsToSave);
+      await batchSaveRecords('subjects', subjectsToSave);
     }
     if (sessionsToSave.length > 0) {
-      await putMany(STORES.SESSIONS, sessionsToSave);
+      await batchSaveRecords('studySessions', sessionsToSave);
     }
 
     // Merge planned tasks deterministically by ID
@@ -337,15 +346,12 @@ export async function importBackup({ cleanData, mode = 'merge' }) {
     }
 
     if (tasksToSave.length > 0) {
-      await putMany(STORES.PLANNED_TASKS, tasksToSave);
+      await batchSaveRecords('plannedTasks', tasksToSave);
     }
 
-    // Merge settings if not currently configured
+    // Merge settings
     if (settings) {
-      const existingSettings = await getAll(STORES.SETTINGS);
-      if (!existingSettings || existingSettings.length === 0) {
-        await put(STORES.SETTINGS, settings);
-      }
+      await saveSettings(settings);
     }
   }
 

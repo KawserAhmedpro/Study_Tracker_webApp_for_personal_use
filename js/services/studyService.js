@@ -1,9 +1,14 @@
 /**
- * StudyTracker — Study Sessions Service
+ * StudyTracker — Study Sessions Service (Cloud Firestore)
  */
 
-import { get, getAll, getAllByIndex, put, remove, STORES } from '../db/database.js';
-import { validateSession } from '../db/schema.js';
+import {
+  getAllSessions as fsGetAllSessions,
+  getSession as fsGetSession,
+  saveSession as fsSaveSession,
+  deleteSession as fsDeleteSession
+} from '../firebase/firestoreService.js';
+import { validateSession } from '../models/validators.js';
 import { generateId } from '../utils/idUtils.js';
 import { getLocalDateString } from '../utils/dateUtils.js';
 
@@ -15,7 +20,7 @@ function notifySessionsChanged() {
 }
 
 /**
- * Saves a new study session to IndexedDB.
+ * Saves a new study session to Cloud Firestore.
  * @param {Object} data
  * @param {string} data.subjectId
  * @param {string} [data.topic]
@@ -61,19 +66,18 @@ export async function saveSession(data) {
     throw new Error(validation.errors.join(', '));
   }
 
-  await put(STORES.SESSIONS, session);
+  await fsSaveSession(session);
   notifySessionsChanged();
   return session;
 }
 
 /**
- * Retrieves all study sessions, sorted by startTime descending (newest first).
+ * Retrieves all study sessions for current user, sorted newest first.
  * @returns {Promise<Array<Object>>}
  */
 export async function getAllSessions() {
-  const all = await getAll(STORES.SESSIONS);
-  all.sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
-  return all;
+  const all = await fsGetAllSessions();
+  return all.sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
 }
 
 /**
@@ -83,18 +87,18 @@ export async function getAllSessions() {
  */
 export async function getSessionById(id) {
   if (!id) return null;
-  return await get(STORES.SESSIONS, id);
+  return await fsGetSession(id);
 }
 
 /**
- * Updates an existing study session.
+ * Updates an existing study session in Firestore.
  * Keeps timestamps, duration, and calendar dates synchronized.
  * @param {string} id
  * @param {Object} updates
  * @returns {Promise<Object>}
  */
 export async function updateSession(id, updates) {
-  const session = await get(STORES.SESSIONS, id);
+  const session = await fsGetSession(id);
   if (!session) {
     throw new Error('Study session not found.');
   }
@@ -133,7 +137,7 @@ export async function updateSession(id, updates) {
     throw new Error(validation.errors.join(', '));
   }
 
-  await put(STORES.SESSIONS, session);
+  await fsSaveSession(session);
   notifySessionsChanged();
   return session;
 }
@@ -145,7 +149,7 @@ export async function updateSession(id, updates) {
  */
 export async function deleteSession(id) {
   if (!id) return;
-  await remove(STORES.SESSIONS, id);
+  await fsDeleteSession(id);
   notifySessionsChanged();
 }
 
@@ -156,14 +160,8 @@ export async function deleteSession(id) {
  */
 export async function getSessionsByDate(dateStr) {
   if (!dateStr) return [];
-  try {
-    const list = await getAllByIndex(STORES.SESSIONS, 'date', dateStr);
-    list.sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
-    return list;
-  } catch (_) {
-    const all = await getAllSessions();
-    return all.filter((s) => s.date === dateStr);
-  }
+  const all = await getAllSessions();
+  return all.filter((s) => s.date === dateStr);
 }
 
 /**
@@ -173,14 +171,8 @@ export async function getSessionsByDate(dateStr) {
  */
 export async function getSessionsBySubject(subjectId) {
   if (!subjectId) return [];
-  try {
-    const list = await getAllByIndex(STORES.SESSIONS, 'subjectId', subjectId);
-    list.sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
-    return list;
-  } catch (_) {
-    const all = await getAllSessions();
-    return all.filter((s) => s.subjectId === subjectId);
-  }
+  const all = await getAllSessions();
+  return all.filter((s) => s.subjectId === subjectId);
 }
 
 /**
@@ -190,12 +182,6 @@ export async function getSessionsBySubject(subjectId) {
  */
 export async function getSessionsByTaskId(taskId) {
   if (!taskId) return [];
-  try {
-    const list = await getAllByIndex(STORES.SESSIONS, 'taskId', taskId);
-    list.sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
-    return list;
-  } catch (_) {
-    const all = await getAllSessions();
-    return all.filter((s) => s.taskId === taskId);
-  }
+  const all = await getAllSessions();
+  return all.filter((s) => s.taskId === taskId);
 }

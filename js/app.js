@@ -1,24 +1,37 @@
 /**
  * StudyTracker — Main Application Bootstrap & Router
+ * User authentication, route guards, and Cloud Firestore integration.
  */
 
 import { icon } from './components/icons.js';
 import { toast } from './components/toast.js';
-import { initDB } from './db/database.js';
 import { timerService } from './services/timerService.js';
+import { onAuthStateChange, logOut, getCurrentUser, checkRedirectResult } from './firebase/firebaseAuth.js';
+import { getSettings, saveSettings } from './firebase/firestoreService.js';
 import { renderDashboard, initDashboard } from './pages/dashboard.js';
 import { renderPlanner, initPlanner } from './pages/planner.js';
 import { renderTimer, initTimer } from './pages/timer.js';
 import { renderHistory, initHistory } from './pages/history.js';
 import { renderStatistics, initStatistics } from './pages/statistics.js';
 import { renderSettings, initSettings } from './pages/settings.js';
+import {
+  renderLogin,
+  initLogin,
+  renderSignup,
+  initSignup,
+  renderForgotPassword,
+  initForgotPassword
+} from './pages/auth.js';
 
-import { get, put, STORES } from './db/database.js';
+const AUTH_ROUTES = ['login', 'signup', 'forgot-password'];
+const APP_ROUTES = ['dashboard', 'planner', 'timer', 'history', 'statistics', 'settings'];
 
 class App {
   constructor() {
     this.currentRoute = 'dashboard';
     this.currentCleanup = null;
+    this.currentUser = null;
+    this.authReady = false;
     this.themePreference = this._detectInitialThemePreference();
     this.theme = this._resolveTheme(this.themePreference);
     this._initMediaListener();
@@ -28,35 +41,65 @@ class App {
     this._applyResolvedTheme(this.theme);
     this._initMobileIcons();
     this._initThemeToggle();
-    this._initRouter();
+    this._initLogoutButton();
 
+    // Check for Google Sign-In redirect result if returning from a redirect
     try {
-      await initDB();
-      // Recover active study session if page was reloaded or browser reopened
-      const restored = await timerService.init();
-      if (restored) {
-        if (timerService.status === 'running') {
-          toast.info(`Active study session for "${timerService.subject?.name || 'Subject'}" was restored from your last visit.`);
-        } else if (timerService.status === 'completed') {
-          toast.info(`Unsaved completed session for "${timerService.subject?.name || 'Subject'}" was restored.`);
+      await checkRedirectResult();
+    } catch (err) {
+      console.warn('Pending redirect check error:', err);
+    }
+
+    // Listen to Firebase authentication state
+    onAuthStateChange(async (user) => {
+      this.currentUser = user;
+      this.authReady = true;
+      this._updateHeaderAuthState(user);
+
+      if (user) {
+        // Authenticated: initialize active session recovery & sync settings
+        try {
+          const restored = await timerService.init();
+          if (restored) {
+            if (timerService.status === 'running') {
+              toast.info(`Active study session for "${timerService.subject?.name || 'Subject'}" was restored.`);
+            } else if (timerService.status === 'completed') {
+              toast.info(`Unsaved completed session for "${timerService.subject?.name || 'Subject'}" was restored.`);
+            }
+          }
+        } catch (err) {
+          console.warn('Active session recovery notice:', err);
+        }
+
+        // Sync settings from Firestore if available
+        try {
+          const userSettings = await getSettings();
+          if (userSettings && userSettings.theme && userSettings.theme !== this.themePreference) {
+            if (!localStorage.getItem('studytracker_theme_pref')) {
+              this._applyTheme(userSettings.theme);
+            }
+          }
+        } catch (_) {}
+
+        // If currently on an auth route, redirect to dashboard
+        const currentHash = this._getCleanHash();
+        if (AUTH_ROUTES.includes(currentHash)) {
+          window.location.hash = '#/dashboard';
+          return;
+        }
+      } else {
+        // Unauthenticated: if attempting to visit a private route, redirect to login
+        const currentHash = this._getCleanHash();
+        if (APP_ROUTES.includes(currentHash)) {
+          window.location.hash = '#/login';
+          return;
         }
       }
 
-      // Sync settings theme from IndexedDB if stored
-      try {
-        const storedSettings = await get(STORES.SETTINGS, 'app_settings');
-        if (storedSettings && storedSettings.theme && storedSettings.theme !== this.themePreference) {
-          // If user previously stored preference in IndexedDB, respect it
-          if (!localStorage.getItem('studytracker_theme_pref')) {
-            this._applyTheme(storedSettings.theme);
-          }
-        }
-      } catch (_) {}
-    } catch (err) {
-      console.error('StudyTracker failed to initialize local database:', err);
-      toast.error('Local storage could not be initialized.');
-    }
+      this._handleRoute();
+    });
 
+    this._initRouter();
     this._initServiceWorker();
 
     // Global error listener for friendly user reporting
@@ -80,6 +123,69 @@ class App {
             console.warn('StudyTracker ServiceWorker registration skipped/failed:', err);
           });
       });
+    }
+  }
+
+  _initLogoutButton() {
+    const btn = document.getElementById('btn-auth-logout');
+    if (btn) {
+      btn.addEventListener('click', async () => {
+        try {
+          // Clear active timer state from memory and local storage
+          try {
+            timerService._resetState();
+          } catch (_) {}
+          localStorage.removeItem('studytracker_active_session');
+
+          // Tear down any active view cleanup handlers
+          if (typeof this.currentCleanup === 'function') {
+            try {
+              this.currentCleanup();
+            } catch (_) {}
+            this.currentCleanup = null;
+          }
+
+          await logOut();
+          toast.info('You have been signed out.');
+          window.location.hash = '#/login';
+        } catch (err) {
+          console.error('Logout error:', err);
+          toast.error('Failed to log out. Please try again.');
+        }
+      });
+    }
+  }
+
+  _updateHeaderAuthState(user) {
+    const desktopNav = document.querySelector('.header-nav');
+    const mobileNav = document.querySelector('.mobile-nav');
+    const userSection = document.getElementById('header-user-section');
+    const userNameEl = document.getElementById('header-user-name');
+    const userAvatarEl = document.getElementById('header-user-avatar');
+    const brandLink = document.querySelector('.brand');
+
+    if (user) {
+      if (desktopNav) desktopNav.style.display = 'flex';
+      if (mobileNav) mobileNav.style.display = 'flex';
+      if (brandLink) brandLink.href = '#/dashboard';
+
+      if (userSection) {
+        userSection.style.display = 'flex';
+        const displayName = user.displayName || user.email?.split('@')[0] || 'User';
+        if (userNameEl) userNameEl.textContent = displayName;
+        if (userAvatarEl) {
+          if (user.photoURL) {
+            userAvatarEl.innerHTML = `<img src="${user.photoURL}" alt="${displayName}" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover;" referrerpolicy="no-referrer" />`;
+          } else {
+            userAvatarEl.textContent = displayName.charAt(0).toUpperCase();
+          }
+        }
+      }
+    } else {
+      if (desktopNav) desktopNav.style.display = 'none';
+      if (mobileNav) mobileNav.style.display = 'none';
+      if (userSection) userSection.style.display = 'none';
+      if (brandLink) brandLink.href = '#/login';
     }
   }
 
@@ -128,16 +234,10 @@ class App {
     const resolved = this._resolveTheme(preference);
     this._applyResolvedTheme(resolved);
 
-    // Sync to IndexedDB asynchronously
-    get(STORES.SETTINGS, 'app_settings')
-      .then((settings) => {
-        if (settings) {
-          settings.theme = preference;
-          settings.updatedAt = new Date().toISOString();
-          return put(STORES.SETTINGS, settings);
-        }
-      })
-      .catch(() => {});
+    // Sync to Firestore if authenticated
+    if (this.currentUser) {
+      saveSettings({ theme: preference }).catch(() => {});
+    }
   }
 
   _applyResolvedTheme(theme) {
@@ -195,17 +295,48 @@ class App {
 
   _initRouter() {
     window.addEventListener('hashchange', () => this._handleRoute());
-    this._handleRoute();
+  }
+
+  _getCleanHash() {
+    const hash = window.location.hash || '';
+    return hash.replace(/^#\/?/, '').split('?')[0].toLowerCase();
   }
 
   _parseRoute() {
-    const hash = window.location.hash || '#/dashboard';
-    const clean = hash.replace(/^#\/?/, '').split('?')[0].toLowerCase();
-    const validRoutes = ['dashboard', 'planner', 'timer', 'history', 'statistics', 'settings'];
-    return validRoutes.includes(clean) ? clean : 'dashboard';
+    const clean = this._getCleanHash();
+
+    // If unauthenticated: only allow auth routes, default to login
+    if (!this.currentUser) {
+      if (AUTH_ROUTES.includes(clean)) {
+        return clean;
+      }
+      return 'login';
+    }
+
+    // If authenticated: only allow app routes, default to dashboard
+    if (APP_ROUTES.includes(clean)) {
+      return clean;
+    }
+    return 'dashboard';
   }
 
   _handleRoute() {
+    if (!this.authReady) {
+      return; // Wait until initial auth state is resolved
+    }
+
+    const clean = this._getCleanHash();
+
+    // Auth Guard check
+    if (!this.currentUser && APP_ROUTES.includes(clean)) {
+      window.location.hash = '#/login';
+      return;
+    }
+    if (this.currentUser && AUTH_ROUTES.includes(clean)) {
+      window.location.hash = '#/dashboard';
+      return;
+    }
+
     const route = this._parseRoute();
     this.currentRoute = route;
 
@@ -240,6 +371,21 @@ class App {
     window.scrollTo({ top: 0, behavior: 'instant' });
 
     switch (route) {
+      // Auth routes
+      case 'login':
+        container.innerHTML = renderLogin();
+        this.currentCleanup = initLogin();
+        break;
+      case 'signup':
+        container.innerHTML = renderSignup();
+        this.currentCleanup = initSignup();
+        break;
+      case 'forgot-password':
+        container.innerHTML = renderForgotPassword();
+        this.currentCleanup = initForgotPassword();
+        break;
+
+      // Protected App routes
       case 'dashboard':
         container.innerHTML = renderDashboard();
         this.currentCleanup = initDashboard();
@@ -265,8 +411,8 @@ class App {
         this.currentCleanup = initSettings();
         break;
       default:
-        container.innerHTML = renderDashboard();
-        this.currentCleanup = initDashboard();
+        container.innerHTML = this.currentUser ? renderDashboard() : renderLogin();
+        this.currentCleanup = this.currentUser ? initDashboard() : initLogin();
         break;
     }
   }

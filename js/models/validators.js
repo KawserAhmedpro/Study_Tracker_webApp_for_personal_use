@@ -1,20 +1,9 @@
 /**
- * StudyTracker — IndexedDB Schema & Data Model Definitions
+ * StudyTracker — Data Model Definitions & Validators
+ * User-scoped entities validated before writing to Cloud Firestore.
  */
 
-export const DB_NAME = 'studytracker_db';
-export const DB_VERSION = 2;
-
-export const STORES = Object.freeze({
-  SUBJECTS: 'subjects',
-  SESSIONS: 'studySessions',
-  SETTINGS: 'settings',
-  ACTIVE_SESSION: 'activeSession',
-  PLANNED_TASKS: 'plannedTasks'
-});
-
 export const DEFAULT_SETTINGS = Object.freeze({
-  id: 'app_settings',
   dailyGoalSeconds: 14400, // 4 hours in canonical seconds
   theme: 'system',
   schemaVersion: 1

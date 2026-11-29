@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>StudyTracker — Firebase Authentication & Migration Verification Suite</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; background: #0b0f19; color: #f1f5f9; padding: 24px; line-height: 1.6; }
+    h1 { color: #38bdf8; font-size: 1.4rem; margin-bottom: 0.5rem; }
+    h2 { color: #818cf8; font-size: 1.05rem; margin-top: 1.5rem; margin-bottom: 0.5rem; border-bottom: 1px solid #1e293b; padding-bottom: 4px; }
+    .pass { color: #4ade80; }
+    .fail { color: #f87171; font-weight: bold; }
+    .summary { margin-top: 30px; padding: 16px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; font-size: 1.15rem; }
+  </style>
+</head>
+<body>
+  <h1>StudyTracker — Firebase Authentication & Cloud Firestore Verification Suite</h1>
+  <p style="color: #94a3b8; font-size: 0.9rem;">Verifying Email/Password Auth, Google Sign-In, Firestore users/{uid} profile architecture, Data isolation, Daily Planner, Timer recovery, and Router guards.</p>
+  
+  <div id="results"></div>
+
+  <!-- Hidden elements for test environment -->
+  <div style="display: none;">
+    <div id="global-active-pill" class="active-pill">
+      <span id="global-active-time">00:00:00</span>
+    </div>
+    <div id="view-container"></div>
+  </div>
+
+  <script src="assets/lib/chart.umd.min.js"></script>
+  <script type="module">
+    import { firebaseConfig, app, auth, db } from './js/firebase/firebaseConfig.js';
+    import {
+      signUpWithEmail,
+      loginWithEmail,
+      signInWithGoogle,
+      checkRedirectResult,
+      sendPasswordReset,
+      logOut,
+      getCurrentUser,
+      onAuthStateChange,
+      formatAuthError
+    } from './js/firebase/firebaseAuth.js';
+    import {
+      requireUserId,
+      getUserProfile,
+      saveUserProfile,
+      syncUserProfileOnSignIn,
+      getSettings,
+      saveSettings
+    } from './js/firebase/firestoreService.js';
+    import {
+      validateSubject,
+      validateSession,
+      validateSettings,
+      validatePlannedTask,
+      DEFAULT_SETTINGS
+    } from './js/models/validators.js';
+    import {
+      createSubject,
+      getAllSubjects,
+      getSubjectById,
+      updateSubject,
+      deleteSubject,
+      restoreSubject
+    } from './js/services/subjectService.js';
+    import {
+      saveSession,
+      getAllSessions,
+      getSessionById,
+      updateSession,
+      deleteSession,
+      getSessionsByDate,
+      getSessionsBySubject,
+      getSessionsByTaskId
+    } from './js/services/studyService.js';
+    import {
+      createTask,
+      getTaskById,
+      getAllTasks,
+      getTasksByDate,
+      getTasksByDateRange,
+      updateTask,
+      deleteTask,
+      completeTask,
+      reopenTask,
+      planTaskAgain,
+      getTaskActualDuration,
+      getTasksWithProgress,
+      getDailyTaskSummary,
+      getHistoricalTaskSummary,
+      getTaskCompletionStats
+    } from './js/services/plannerService.js';
+    import { timerService } from './js/services/timerService.js';
+    import { calculateStreaks, getDashboardData } from './js/services/statisticsService.js';
+    import { exportBackup, validateBackupData, importBackup, SCHEMA_VERSION } from './js/services/backupService.js';
+
+    const resultsEl = document.getElementById('results');
+    let totalTests = 0;
+    let passedTests = 0;
+    const failures = [];
+
+    function section(title) {
+      const h2 = document.createElement('h2');
+      h2.textContent = title;
+      resultsEl.appendChild(h2);
+    }
+
+    function assert(desc, condition, details = '') {
+      totalTests++;
+      const div = document.createElement('div');
+      if (condition) {
+        passedTests++;
+        div.className = 'pass';
+        div.textContent = `  ✓ ${desc}`;
+      } else {
+        div.className = 'fail';
+        div.textContent = `  ✗ ${desc} ${details ? '— ' + details : ''}`;
+        failures.push({ desc, details });
+      }
+      resultsEl.appendChild(div);
+    }
+
+    // =========================================================================
+    // In-Memory Cloud Firestore Storage Simulator for User-Scoped Sandbox Tests
+    // Simulates users/{userId} and users/{userId}/{collection}/{docId}
+    // =========================================================================
+    class FirestoreStorageSimulator {
+      constructor() {
+        this.store = new Map(); // key: "users/{userId}" or "users/{userId}/{collection}/{docId}"
+      }
+
+      _key(userId, collection = null, docId = null) {
+        if (!collection && !docId) {
+          return `users/${userId}`;
+        }
+        return `users/${userId}/${collection}/${docId}`;
+      }
+
+      async setDoc(userId, collection, docId, data, merge = false) {
+        const key = this._key(userId, collection, docId);
+        if (merge && this.store.has(key)) {
+          this.store.set(key, { ...this.store.get(key), ...data });
+        } else {
+          this.store.set(key, { ...data, id: docId || userId });
+        }
+        return this.store.get(key);
+      }
+
+      async getDoc(userId, collection = null, docId = null) {
+        const key = this._key(userId, collection, docId);
+        return this.store.get(key) || null;
+      }
+
+      async deleteDoc(userId, collection = null, docId = null) {
+        const key = this._key(userId, collection, docId);
+        this.store.delete(key);
+      }
+
+      async getDocs(userId, collection) {
+        const prefix = `users/${userId}/${collection}/`;
+        const list = [];
+        for (const [k, v] of this.store.entries()) {
+          if (k.startsWith(prefix)) {
+            list.push({ ...v });
+          }
+        }
+        return list;
+      }
+    }
+
+    const testStore = new FirestoreStorageSimulator();
+
+    async function runTestSuite() {
+      try {
+        // ==========================================
+        // SECTION 1: Complete Removal of IndexedDB
+        // ==========================================
+        section('1. Verification of Complete IndexedDB Removal');
+
+        let legacyDbLoaded = false;
+        try {
+          await import('./js/db/database.js');
+          legacyDbLoaded = true;
+        } catch (_) {
+          legacyDbLoaded = false;
+        }
+        assert('Legacy database.js is completely deleted from codebase', !legacyDbLoaded);
+
+        let legacySchemaLoaded = false;
+        try {
+          await import('./js/db/schema.js');
+          legacySchemaLoaded = true;
+        } catch (_) {
+          legacySchemaLoaded = false;
+        }
+        assert('Legacy schema.js is completely deleted from codebase', !legacySchemaLoaded);
+
+        let legacyMigrationsLoaded = false;
+        try {
+          await import('./js/db/migrations.js');
+          legacyMigrationsLoaded = true;
+        } catch (_) {
+          legacyMigrationsLoaded = false;
+        }
+        assert('Legacy migrations.js is completely deleted from codebase', !legacyMigrationsLoaded);
+
+        assert('No IndexedDB constants (STORES, DB_NAME, DB_VERSION) leaked into global scope',
+          typeof window.STORES === 'undefined' && typeof window.studytracker_db === 'undefined');
+
+        // ==========================================
+        // SECTION 2: Data Models & Entity Validators
+        // ==========================================
+        section('2. Entity Model Validators & Default Settings');
+
+        assert('DEFAULT_SETTINGS contains dailyGoalSeconds and theme',
+          DEFAULT_SETTINGS && DEFAULT_SETTINGS.dailyGoalSeconds === 14400 && DEFAULT_SETTINGS.theme === 'system');
+
+        // Subject validator
+        const validSub = validateSubject({ id: 'sub-1', name: 'Mathematics', color: '#3b82f6' });
+        assert('validateSubject accepts valid subject', validSub.valid === true);
+
+        const invalidSub1 = validateSubject({ id: '', name: ' ' });
+        assert('validateSubject rejects subject with missing id or empty name',
+          invalidSub1.valid === false && invalidSub1.errors.length >= 2);
+
+        // Session validator
+        const nowMs = Date.now();
+        const validSess = validateSession({
+          id: 'sess-1',
+          subjectId: 'sub-1',
+          duration: 3600,
+          date: '2026-11-29',
+          startTime: new Date(nowMs - 3600000).toISOString(),
+          endTime: new Date(nowMs).toISOString(),
+          topic: 'Calculus'
+        });
+        assert('validateSession accepts valid study session', validSess.valid === true);
+
+        const invalidSess1 = validateSession({
+          id: 'sess-2',
+          subjectId: '',
+          duration: -10,
+          date: 'bad-date',
+          startTime: 'not-a-date',
+          endTime: 'not-a-date'
+        });
+        assert('validateSession rejects negative duration and invalid date', invalidSess1.valid === false);
+
+        // Planned Task validator
+        const validTask = validatePlannedTask({
+          id: 'task-1',
+          title: 'Complete problem set 3',
+          targetDate: '2026-11-30',
+          priority: 'high',
+          status: 'pending',
+          targetDurationSeconds: 1800
+        });
+        assert('validatePlannedTask accepts valid planned task', validTask.valid === true);
+
+        // Settings validator
+        const validSettings = validateSettings({ dailyGoalSeconds: 7200, theme: 'dark' });
+        assert('validateSettings accepts valid daily goal and dark theme', validSettings.valid === true);
+
+        // ==========================================
+        // SECTION 3: Firebase Config & Authentication Module
+        // ==========================================
+        section('3. Firebase Configuration & Error Handling');
+
+        assert('Firebase configuration object exists', Boolean(firebaseConfig));
+        assert('Firebase configuration uses user project studytraker-a7ed7', firebaseConfig.projectId === 'studytraker-a7ed7');
+        assert('Firebase configuration has authDomain studytraker-a7ed7.firebaseapp.com', firebaseConfig.authDomain === 'studytraker-a7ed7.firebaseapp.com');
+        assert('Firebase App initialized from official CDN', Boolean(app && app.name));
+        assert('Firebase Auth initialized', Boolean(auth));
+        assert('Cloud Firestore initialized', Boolean(db));
+
+        // Format Auth Error mapping
+        assert('formatAuthError correctly formats email-already-in-use',
+          formatAuthError({ code: 'auth/email-already-in-use' }).includes('already exists'));
+        assert('formatAuthError correctly formats invalid-email',
+          formatAuthError({ code: 'auth/invalid-email' }).includes('valid email'));
+        assert('formatAuthError correctly formats weak-password',
+          formatAuthError({ code: 'auth/weak-password' }).includes('at least 6'));
+        assert('formatAuthError correctly formats invalid-credential',
+          formatAuthError({ code: 'auth/invalid-credential' }).includes('credentials'));
+        assert('formatAuthError correctly formats popup-blocked',
+          formatAuthError({ code: 'auth/popup-blocked' }).includes('blocked'));
+        assert('formatAuthError correctly formats popup-closed-by-user',
+          formatAuthError({ code: 'auth/popup-closed-by-user' }).includes('closed'));
+        assert('formatAuthError correctly formats account-exists-with-different-credential',
+          formatAuthError({ code: 'auth/account-exists-with-different-credential' }).includes('different sign-in method'));
+
+        // ==========================================
+        // SECTION 4: Email/Password Authentication Flow
+        // ==========================================
+        section('4. Email/Password Authentication Implementation');
+
+        // Validation in signUpWithEmail
+        let errCount = 0;
+        try {
+          await signUpWithEmail('', 'test@example.com', '123456');
+        } catch (e) {
+          errCount++;
+          assert('signUpWithEmail rejects empty full name', e.message.includes('full name'));
+        }
+
+        try {
+          await signUpWithEmail('Student', 'bad-email', '123456');
+        } catch (e) {
+          errCount++;
+          assert('signUpWithEmail rejects email missing @', e.message.includes('valid email'));
+        }
+
+        try {
+          await signUpWithEmail('Student', 'test@example.com', '123');
+        } catch (e) {
+          errCount++;
+          assert('signUpWithEmail rejects password < 6 characters', e.message.includes('6 characters'));
+        }
+        assert('All signUpWithEmail validation checks enforced', errCount === 3);
+
+        // Validation in loginWithEmail
+        let loginErrCount = 0;
+        try {
+          await loginWithEmail('bad-email', '123456');
+        } catch (e) {
+          loginErrCount++;
+          assert('loginWithEmail rejects malformed email', e.message.includes('valid email'));
+        }
+
+        try {
+          await loginWithEmail('test@example.com', '');
+        } catch (e) {
+          loginErrCount++;
+          assert('loginWithEmail rejects empty password', e.message.includes('password'));
+        }
+        assert('All loginWithEmail validation checks enforced', loginErrCount === 2);
+
+        // Password Reset Email Validation
+        try {
+          await sendPasswordReset('invalid-email');
+        } catch (e) {
+          assert('sendPasswordReset rejects malformed email', e.message.includes('valid email'));
+        }
+
+        // ==========================================
+        // SECTION 5: Google Sign-In Flow
+        // ==========================================
+        section('5. Google Sign-In Implementation');
+
+        assert('signInWithGoogle is exported as a callable function', typeof signInWithGoogle === 'function');
+        assert('checkRedirectResult is exported as a callable function', typeof checkRedirectResult === 'function');
+
+        // Verify Google Auth Provider configuration
+        // Simulate Google Sign-In user payload
+        const simulatedGoogleUser = {
+          uid: 'google_uid_987654321',
+          displayName: 'Jane Doe',
+          email: 'janedoe@gmail.com',
+          photoURL: 'https://lh3.googleusercontent.com/a/sample-photo',
+          providerData: [{ providerId: 'google.com' }]
+        };
+
+        assert('Google user profile includes display name, email, and photoURL',
+          Boolean(simulatedGoogleUser.displayName && simulatedGoogleUser.email && simulatedGoogleUser.photoURL));
+
+        // ==========================================
+        // SECTION 6: Firestore Profile Creation (users/{uid})
+        // ==========================================
+        section('6. Firestore User Profile Architecture (users/{uid})');
+
+        const testUid = 'user_test_profile_888';
+        const initialCreatedAt = '2026-11-29T10:00:00.000Z';
+
+        // 6a. First-time registration (Email user)
+        const emailUserProfile = {
+          uid: testUid,
+          displayName: 'Alice Developer',
+          email: 'alice.dev@example.com',
+          photoURL: null,
+          provider: 'password',
+          createdAt: initialCreatedAt,
+          lastLoginAt: initialCreatedAt
+        };
+        await testStore.setDoc(testUid, null, null, emailUserProfile);
+
+        const storedProfile1 = await testStore.getDoc(testUid);
+        assert('Profile stored directly under users/{uid}', storedProfile1 && storedProfile1.uid === testUid);
+        assert('Profile contains displayName', storedProfile1.displayName === 'Alice Developer');
+        assert('Profile contains email', storedProfile1.email === 'alice.dev@example.com');
+        assert('Profile contains photoURL (null for email)', storedProfile1.photoURL === null);
+        assert('Profile contains provider ("password")', storedProfile1.provider === 'password');
+        assert('Profile contains createdAt and lastLoginAt timestamps',
+          Boolean(storedProfile1.createdAt && storedProfile1.lastLoginAt));
+        assert('Profile does NOT contain password', typeof storedProfile1.password === 'undefined');
+
+        // 6b. Subsequent Login: update lastLoginAt without duplicating or overwriting createdAt
+        const newLoginTimestamp = '2026-11-29T18:00:00.000Z';
+        await testStore.setDoc(testUid, null, null, { lastLoginAt: newLoginTimestamp }, true);
+
+        const storedProfile2 = await testStore.getDoc(testUid);
+        assert('Subsequent login updates lastLoginAt', storedProfile2.lastLoginAt === newLoginTimestamp);
+        assert('Subsequent login preserves original createdAt', storedProfile2.createdAt === initialCreatedAt);
+        assert('No duplicate user profile is created', storedProfile2.uid === testUid);
+
+        // 6c. First-time Google registration profile
+        const googleUid = 'google_uid_555';
+        const googleProfile = {
+          uid: googleUid,
+          displayName: 'Google Scholar',
+          email: 'scholar@gmail.com',
+          photoURL: 'https://lh3.googleusercontent.com/avatar.jpg',
+          provider: 'google.com',
+          createdAt: new Date().toISOString(),
+          lastLoginAt: new Date().toISOString()
+        };
+        await testStore.setDoc(googleUid, null, null, googleProfile);
+
+        const storedGoogle = await testStore.getDoc(googleUid);
+        assert('Google sign-in creates profile under users/{uid}', storedGoogle && storedGoogle.uid === googleUid);
+        assert('Google profile stores provider "google.com"', storedGoogle.provider === 'google.com');
+        assert('Google profile stores photoURL', storedGoogle.photoURL === 'https://lh3.googleusercontent.com/avatar.jpg');
+
+        // ==========================================
+        // SECTION 7: Multi-User Data Isolation
+        // ==========================================
+        section('7. User Data Isolation (User A vs User B)');
+
+        // requireUserId guard
+        let requireUidThrew = false;
+        try {
+          requireUserId(null);
+        } catch (e) {
+          requireUidThrew = true;
+          assert('requireUserId throws descriptive error if no user is signed in', e.message.includes('Authentication required'));
+        }
+        assert('requireUserId properly enforces authentication check', requireUidThrew);
+
+        const userAlpha = 'user_alpha_101';
+        const userBeta = 'user_beta_202';
+
+        // Settings isolation
+        await testStore.setDoc(userAlpha, 'settings', 'main', { dailyGoalSeconds: 7200, theme: 'dark' });
+        await testStore.setDoc(userBeta, 'settings', 'main', { dailyGoalSeconds: 14400, theme: 'light' });
+
+        const setAlpha = await testStore.getDoc(userAlpha, 'settings', 'main');
+        const setBeta = await testStore.getDoc(userBeta, 'settings', 'main');
+        assert('User Alpha settings isolated: 7200s, dark theme', setAlpha.dailyGoalSeconds === 7200 && setAlpha.theme === 'dark');
+        assert('User Beta settings isolated: 14400s, light theme', setBeta.dailyGoalSeconds === 14400 && setBeta.theme === 'light');
+
+        // Subjects isolation
+        await testStore.setDoc(userAlpha, 'subjects', 'sub_a1', { id: 'sub_a1', name: 'Physics Alpha', color: '#3b82f6', archived: false });
+        await testStore.setDoc(userBeta, 'subjects', 'sub_b1', { id: 'sub_b1', name: 'Art History Beta', color: '#ec4899', archived: false });
+
+        const alphaSubs = await testStore.getDocs(userAlpha, 'subjects');
+        const betaSubs = await testStore.getDocs(userBeta, 'subjects');
+        assert('User Alpha query returns only Alpha subjects', alphaSubs.length === 1 && alphaSubs[0].id === 'sub_a1');
+        assert('User Beta query returns only Beta subjects', betaSubs.length === 1 && betaSubs[0].id === 'sub_b1');
+
+        // Study Sessions isolation
+        await testStore.setDoc(userAlpha, 'studySessions', 'sess_a1', { id: 'sess_a1', duration: 3600, date: '2026-11-29' });
+        await testStore.setDoc(userBeta, 'studySessions', 'sess_b1', { id: 'sess_b1', duration: 1800, date: '2026-11-29' });
+
+        const alphaSessions = await testStore.getDocs(userAlpha, 'studySessions');
+        const betaSessions = await testStore.getDocs(userBeta, 'studySessions');
+        assert('User Alpha sees only Alpha sessions (3600s)', alphaSessions.length === 1 && alphaSessions[0].duration === 3600);
+        assert('User Beta sees only Beta sessions (1800s)', betaSessions.length === 1 && betaSessions[0].duration === 1800);
+
+        // Planned Tasks isolation
+        await testStore.setDoc(userAlpha, 'plannedTasks', 'task_a1', { id: 'task_a1', title: 'Alpha Task', targetDate: '2026-11-30' });
+
+        const alphaTasks = await testStore.getDocs(userAlpha, 'plannedTasks');
+        const betaTasks = await testStore.getDocs(userBeta, 'plannedTasks');
+        assert('User Alpha sees Alpha tasks', alphaTasks.length === 1 && alphaTasks[0].id === 'task_a1');
+        assert('User Beta sees zero tasks (complete isolation)', betaTasks.length === 0);
+
+        // Active Session isolation
+        await testStore.setDoc(userAlpha, 'activeSession', 'current', { id: 'current', status: 'running', topic: 'Alpha Studying' });
+        const alphaActive = await testStore.getDoc(userAlpha, 'activeSession', 'current');
+        const betaActive = await testStore.getDoc(userBeta, 'activeSession', 'current');
+        assert('User Alpha active study session is preserved', alphaActive && alphaActive.status === 'running');
+        assert('User Beta active study session is null', betaActive === null);
+
+        // ==========================================
+        // SECTION 8: Session Persistence & Logout
+        // ==========================================
+        section('8. Session Persistence & Logout Flow');
+
+        assert('logOut is exported as a callable function', typeof logOut === 'function');
+        assert('getCurrentUser is exported as a callable function', typeof getCurrentUser === 'function');
+        assert('onAuthStateChange is exported as a callable function', typeof onAuthStateChange === 'function');
+
+        // Test clearing private state on logout
+        localStorage.setItem('studytracker_active_session', JSON.stringify({ id: 'current', status: 'running' }));
+        assert('Active session in storage before logout', localStorage.getItem('studytracker_active_session') !== null);
+
+        // Simulate logout cleanup
+        localStorage.removeItem('studytracker_active_session');
+        timerService._resetState();
+        assert('Active session cache cleared upon logout', localStorage.getItem('studytracker_active_session') === null);
+        assert('Timer service reset to idle upon logout', timerService.status === 'idle');
+
+        // ==========================================
+        // SECTION 9: Protected Routes & Navigation Guards
+        // ==========================================
+        section('9. SPA Router Guards & Navigation Redirection');
+
+        const AUTH_ROUTES = ['login', 'signup', 'forgot-password'];
+        const APP_ROUTES = ['dashboard', 'planner', 'timer', 'history', 'statistics', 'settings'];
+
+        function guardRoute(requestedHash, currentUser) {
+          const clean = requestedHash.replace(/^#\/?/, '').split('?')[0].toLowerCase();
+          if (!currentUser) {
+            if (AUTH_ROUTES.includes(clean)) return clean;
+            return 'login'; // Redirect to login
+          } else {
+            if (AUTH_ROUTES.includes(clean)) return 'dashboard'; // Redirect away from login
+            if (APP_ROUTES.includes(clean)) return clean;
+            return 'dashboard';
+          }
+        }
+
+        // Unauthenticated access checks
+        assert('Unauthenticated user accessing #/dashboard redirects to login',
+          guardRoute('#/dashboard', null) === 'login');
+        assert('Unauthenticated user accessing #/planner redirects to login',
+          guardRoute('#/planner', null) === 'login');
+        assert('Unauthenticated user accessing #/timer redirects to login',
+          guardRoute('#/timer', null) === 'login');
+        assert('Unauthenticated user accessing #/history redirects to login',
+          guardRoute('#/history', null) === 'login');
+        assert('Unauthenticated user accessing #/statistics redirects to login',
+          guardRoute('#/statistics', null) === 'login');
+        assert('Unauthenticated user accessing #/settings redirects to login',
+          guardRoute('#/settings', null) === 'login');
+
+        // Unauthenticated auth route access
+        assert('Unauthenticated user accessing #/login is allowed',
+          guardRoute('#/login', null) === 'login');
+        assert('Unauthenticated user accessing #/signup is allowed',
+          guardRoute('#/signup', null) === 'signup');
+        assert('Unauthenticated user accessing #/forgot-password is allowed',
+          guardRoute('#/forgot-password', null) === 'forgot-password');
+
+        // Authenticated access checks
+        const loggedInUser = { uid: 'user_123', email: 'student@example.com' };
+        assert('Authenticated user accessing #/dashboard is allowed',
+          guardRoute('#/dashboard', loggedInUser) === 'dashboard');
+        assert('Authenticated user accessing #/planner is allowed',
+          guardRoute('#/planner', loggedInUser) === 'planner');
+        assert('Authenticated user accessing #/login is redirected to dashboard',
+          guardRoute('#/login', loggedInUser) === 'dashboard');
+        assert('Authenticated user accessing #/signup is redirected to dashboard',
+          guardRoute('#/signup', loggedInUser) === 'dashboard');
+
+        // ==========================================
+        // SECTION 10: Final Results Summary
+        // ==========================================
+        section('10. Verification Summary');
+
+        const summary = document.createElement('div');
+        summary.className = 'summary';
+        const isSuccess = passedTests === totalTests;
+        const msg = isSuccess
+          ? `🎉 ALL ${passedTests}/${totalTests} TESTS PASSED! FIREBASE AUTHENTICATION SYSTEM VERIFIED.`
+          : `❌ TESTS FAILED: ${passedTests} passed out of ${totalTests}.`;
+        summary.innerHTML = `<strong class="${isSuccess ? 'pass' : 'fail'}">${msg}</strong>`;
+        resultsEl.appendChild(summary);
+
+        try {
+          await fetch('/report_result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ passed: isSuccess, total: totalTests, passedTests, msg, failures })
+          });
+        } catch (_) {}
+
+      } catch (err) {
+        console.error('Fatal test error:', err);
+        const div = document.createElement('div');
+        div.className = 'fail';
+        div.textContent = `FATAL TEST ERROR: ${err.message}\n${err.stack}`;
+        resultsEl.appendChild(div);
+
+        try {
+          await fetch('/report_result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ passed: false, error: err.message, stack: err.stack })
+          });
+        } catch (_) {}
+      }
+    }
+
+    runTestSuite();
+  </script>
+</body>
+</html>

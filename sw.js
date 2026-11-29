@@ -1,9 +1,9 @@
 /**
- * StudyTracker — Service Worker (Cache-First / Offline Shell)
- * Provides 100% offline functionality and zero-dependency local asset caching.
+ * StudyTracker — Service Worker (PWA Shell Cache)
+ * Provides offline application shell caching while letting Firebase Auth and Firestore communicate directly with Google Cloud.
  */
 
-const CACHE_NAME = 'studytracker-v4';
+const CACHE_NAME = 'studytracker-firebase-v1';
 
 const PRECACHE_ASSETS = [
   './',
@@ -14,6 +14,7 @@ const PRECACHE_ASSETS = [
   './assets/icons/icon-512.png',
   './assets/lib/chart.umd.min.js',
   './css/main.css',
+  './css/auth.css',
   './css/dashboard.css',
   './css/planner.css',
   './css/timer.css',
@@ -21,9 +22,10 @@ const PRECACHE_ASSETS = [
   './css/statistics.css',
   './css/settings.css',
   './js/app.js',
-  './js/db/database.js',
-  './js/db/schema.js',
-  './js/db/migrations.js',
+  './js/firebase/firebaseConfig.js',
+  './js/firebase/firebaseAuth.js',
+  './js/firebase/firestoreService.js',
+  './js/models/validators.js',
   './js/services/studyService.js',
   './js/services/subjectService.js',
   './js/services/plannerService.js',
@@ -37,6 +39,7 @@ const PRECACHE_ASSETS = [
   './js/components/sessionModal.js',
   './js/components/taskModal.js',
   './js/components/importModal.js',
+  './js/pages/auth.js',
   './js/pages/dashboard.js',
   './js/pages/planner.js',
   './js/pages/timer.js',
@@ -87,8 +90,16 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
-  // Skip browser extension schemes or foreign requests
-  if (!url.protocol.startsWith('http')) return;
+  // Bypass service worker for Firebase, Google APIs, and auth endpoints
+  if (
+    url.hostname.includes('googleapis.com') ||
+    url.hostname.includes('firebaseio.com') ||
+    url.hostname.includes('firebaseapp.com') ||
+    url.hostname.includes('gstatic.com') ||
+    !url.protocol.startsWith('http')
+  ) {
+    return;
+  }
 
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
@@ -102,14 +113,12 @@ self.addEventListener('fetch', (event) => {
               });
             }
           })
-          .catch(() => {
-            // Quietly ignore background network error when offline
-          });
+          .catch(() => {});
 
         return cachedResponse;
       }
 
-      // Cache miss: Fetch from network and cache for subsequent offline loads
+      // Cache miss: Fetch from network
       return fetch(event.request)
         .then((networkResponse) => {
           if (!networkResponse || networkResponse.status !== 200 || networkResponse.type !== 'basic') {
@@ -122,7 +131,6 @@ self.addEventListener('fetch', (event) => {
           return networkResponse;
         })
         .catch(() => {
-          // If navigation request fails offline, fallback to cached index.html
           if (event.request.mode === 'navigate') {
             return caches.match('./index.html');
           }

@@ -5,7 +5,8 @@
 
 import { getAllSessions } from './studyService.js';
 import { getAllSubjects } from './subjectService.js';
-import { get, STORES, DEFAULT_SETTINGS } from '../db/database.js';
+import { getSettings } from '../firebase/firestoreService.js';
+import { DEFAULT_SETTINGS } from '../models/validators.js';
 import {
   getLocalDateString,
   offsetDateString,
@@ -103,7 +104,7 @@ export async function getDashboardData() {
   const [allSessions, subjects, settingsRecord] = await Promise.all([
     getAllSessions(),
     getAllSubjects({ includeArchived: true }),
-    get(STORES.SETTINGS, 'app_settings')
+    getSettings()
   ]);
 
   const settings = settingsRecord || DEFAULT_SETTINGS;
@@ -275,7 +276,7 @@ export async function getDayStatistics(targetDateStr) {
   const [allSessions, subjects, settingsRecord] = await Promise.all([
     getAllSessions(),
     getAllSubjects({ includeArchived: true }),
-    get(STORES.SETTINGS, 'app_settings')
+    getSettings()
   ]);
 
   const settings = settingsRecord || DEFAULT_SETTINGS;
@@ -355,7 +356,7 @@ export async function getDailyBreakdown(days = 7, anchorDate) {
   const [allSessions, subjects, settingsRecord] = await Promise.all([
     getAllSessions(),
     getAllSubjects({ includeArchived: true }),
-    get(STORES.SETTINGS, 'app_settings')
+    getSettings()
   ]);
 
   const settings = settingsRecord || DEFAULT_SETTINGS;

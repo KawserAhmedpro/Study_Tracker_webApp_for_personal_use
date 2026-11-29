@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny-all policy
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // User-scoped data isolation under users/{userId}/*
+    match /users/{userId} {
+      // Allow users full read and write access strictly to their own document
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+
+      // Allow users full read and write access strictly to their own subcollections
+      // Includes: profile, settings, subjects, studySessions, plannedTasks, activeSession
+      match /{subcollection}/{documentId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+  }
+}

@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="description" content="A private, local-first personal study time tracker with offline support, goal tracking, and detailed analytics." />
+  <meta name="description" content="A secure personal study time tracker with Firebase Authentication, Cloud Firestore sync, goal tracking, daily planner, and analytics." />
   <meta name="theme-color" content="#2563eb" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="StudyTracker" />
 
-  <title>StudyTracker — Local-First Study Time Tracker</title>
+  <title>StudyTracker — Personal Study Time Tracker</title>
 
   <!-- PWA Manifest -->
   <link rel="manifest" href="manifest.json" />
@@ -18,6 +18,7 @@
 
   <!-- Core & Page Stylesheets -->
   <link rel="stylesheet" href="css/main.css" />
+  <link rel="stylesheet" href="css/auth.css" />
   <link rel="stylesheet" href="css/dashboard.css" />
   <link rel="stylesheet" href="css/planner.css" />
   <link rel="stylesheet" href="css/timer.css" />
@@ -75,6 +76,17 @@
         <button type="button" class="btn-icon" id="btn-theme-toggle" aria-label="Toggle dark/light theme" title="Toggle theme">
           <!-- Icon injected by theme service -->
         </button>
+
+        <!-- User Profile Pill & Logout (Visible when logged in) -->
+        <div id="header-user-section" style="display: none; align-items: center; gap: 0.5rem;">
+          <div class="user-profile-pill" id="header-user-pill">
+            <span class="user-avatar-circle" id="header-user-avatar">U</span>
+            <span id="header-user-name">User</span>
+          </div>
+          <button type="button" class="btn-auth-logout" id="btn-auth-logout" title="Sign out of StudyTracker">
+            Log Out
+          </button>
+        </div>
       </div>
     </div>
   </header>
