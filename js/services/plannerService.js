@@ -1,11 +1,16 @@
 /**
- * StudyTracker — Daily Study Planner & Target Tracker Service
+ * StudyTracker — Daily Study Planner & Target Tracker Service (Cloud Firestore)
  * Handles task CRUD, status transitions, recurring plans,
  * session-task associations, and completion rate calculations.
  */
 
-import { get, getAll, getAllByIndex, put, remove, STORES } from '../db/database.js';
-import { validatePlannedTask } from '../db/schema.js';
+import {
+  getAllPlannedTasks as fsGetAllTasks,
+  getPlannedTask as fsGetTask,
+  savePlannedTask as fsSaveTask,
+  deletePlannedTask as fsDeleteTask
+} from '../firebase/firestoreService.js';
+import { validatePlannedTask } from '../models/validators.js';
 import { generateId } from '../utils/idUtils.js';
 import {
   getLocalDateString,
@@ -34,7 +39,7 @@ const PRIORITY_WEIGHT = {
 };
 
 /**
- * Creates and persists a new planned study task.
+ * Creates and persists a new planned study task in Firestore.
  * @param {Object} data
  * @param {string} data.title - Required task title
  * @param {string} [data.subjectId] - Optional subject ID
@@ -75,7 +80,7 @@ export async function createTask(data) {
     throw new Error(validation.errors.join(', '));
   }
 
-  await put(STORES.PLANNED_TASKS, task);
+  await fsSaveTask(task);
   notifyTasksChanged();
   return task;
 }
@@ -87,15 +92,15 @@ export async function createTask(data) {
  */
 export async function getTaskById(id) {
   if (!id) return null;
-  return await get(STORES.PLANNED_TASKS, id);
+  return await fsGetTask(id);
 }
 
 /**
- * Retrieves all planned tasks in the database.
+ * Retrieves all planned tasks for the authenticated user.
  * @returns {Promise<Array<Object>>}
  */
 export async function getAllTasks() {
-  const all = await getAll(STORES.PLANNED_TASKS);
+  const all = await fsGetAllTasks();
   return sortTasks(all);
 }
 
@@ -106,13 +111,8 @@ export async function getAllTasks() {
  */
 export async function getTasksByDate(dateStr) {
   if (!dateStr) return [];
-  try {
-    const list = await getAllByIndex(STORES.PLANNED_TASKS, 'targetDate', dateStr);
-    return sortTasks(list);
-  } catch (_) {
-    const all = await getAllTasks();
-    return sortTasks(all.filter((t) => t.targetDate === dateStr));
-  }
+  const all = await getAllTasks();
+  return sortTasks(all.filter((t) => t.targetDate === dateStr));
 }
 
 /**
@@ -128,13 +128,13 @@ export async function getTasksByDateRange(startDateStr, endDateStr) {
 }
 
 /**
- * Updates an existing planned task.
+ * Updates an existing planned task in Firestore.
  * @param {string} id
  * @param {Object} updates
  * @returns {Promise<Object>}
  */
 export async function updateTask(id, updates) {
-  const task = await get(STORES.PLANNED_TASKS, id);
+  const task = await fsGetTask(id);
   if (!task) {
     throw new Error('Planned task not found.');
   }
@@ -180,7 +180,7 @@ export async function updateTask(id, updates) {
     throw new Error(validation.errors.join(', '));
   }
 
-  await put(STORES.PLANNED_TASKS, task);
+  await fsSaveTask(task);
   notifyTasksChanged();
   return task;
 }
@@ -193,7 +193,7 @@ export async function updateTask(id, updates) {
  */
 export async function deleteTask(id) {
   if (!id) return;
-  await remove(STORES.PLANNED_TASKS, id);
+  await fsDeleteTask(id);
   notifyTasksChanged();
 }
 
@@ -230,7 +230,7 @@ export async function reopenTask(id) {
  * @returns {Promise<Object>} The new task occurrence
  */
 export async function planTaskAgain(originalTaskId, newTargetDate) {
-  const original = await get(STORES.PLANNED_TASKS, originalTaskId);
+  const original = await fsGetTask(originalTaskId);
   if (!original) {
     throw new Error('Original planned task could not be found.');
   }
@@ -484,4 +484,3 @@ function sortTasks(tasks) {
     return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
   });
 }
-

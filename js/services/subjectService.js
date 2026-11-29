@@ -1,10 +1,16 @@
 /**
- * StudyTracker — Subject Management Service
+ * StudyTracker — Subject Management Service (Cloud Firestore)
  */
 
-import { get, getAll, getAllByIndex, put, remove, STORES } from '../db/database.js';
-import { validateSubject } from '../db/schema.js';
+import {
+  getAllSubjects as fsGetAllSubjects,
+  getSubject as fsGetSubject,
+  saveSubject as fsSaveSubject,
+  deleteSubject as fsDeleteSubject
+} from '../firebase/firestoreService.js';
+import { validateSubject } from '../models/validators.js';
 import { generateId } from '../utils/idUtils.js';
+import { getAllSessions } from './studyService.js';
 
 export const SUBJECT_PALETTE = Object.freeze([
   '#3b82f6', // Blue
@@ -28,13 +34,13 @@ function notifySubjectsChanged() {
 }
 
 /**
- * Returns all subjects.
+ * Returns all subjects for the authenticated user.
  * @param {Object} [options]
  * @param {boolean} [options.includeArchived=false]
  * @returns {Promise<Array<Object>>}
  */
 export async function getAllSubjects({ includeArchived = false } = {}) {
-  const all = await getAll(STORES.SUBJECTS);
+  const all = await fsGetAllSubjects();
   all.sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
 
   if (includeArchived) {
@@ -50,11 +56,11 @@ export async function getAllSubjects({ includeArchived = false } = {}) {
  */
 export async function getSubjectById(id) {
   if (!id) return null;
-  return await get(STORES.SUBJECTS, id);
+  return await fsGetSubject(id);
 }
 
 /**
- * Creates a new subject.
+ * Creates a new subject in Firestore.
  * @param {Object} data
  * @param {string} data.name
  * @param {string} [data.color]
@@ -93,13 +99,13 @@ export async function createSubject({ name, color }) {
     throw new Error(validation.errors.join(', '));
   }
 
-  await put(STORES.SUBJECTS, subject);
+  await fsSaveSubject(subject);
   notifySubjectsChanged();
   return subject;
 }
 
 /**
- * Updates an existing subject.
+ * Updates an existing subject in Firestore.
  * @param {string} id
  * @param {Object} updates
  * @param {string} [updates.name]
@@ -107,7 +113,7 @@ export async function createSubject({ name, color }) {
  * @returns {Promise<Object>}
  */
 export async function updateSubject(id, { name, color }) {
-  const subject = await get(STORES.SUBJECTS, id);
+  const subject = await fsGetSubject(id);
   if (!subject) {
     throw new Error('Subject not found.');
   }
@@ -135,7 +141,7 @@ export async function updateSubject(id, { name, color }) {
     throw new Error(validation.errors.join(', '));
   }
 
-  await put(STORES.SUBJECTS, subject);
+  await fsSaveSubject(subject);
   notifySubjectsChanged();
   return subject;
 }
@@ -148,7 +154,7 @@ export async function updateSubject(id, { name, color }) {
  * @returns {Promise<{ action: 'deleted'|'archived', message: string, subject: Object }>}
  */
 export async function deleteSubject(id) {
-  const subject = await get(STORES.SUBJECTS, id);
+  const subject = await fsGetSubject(id);
   if (!subject) {
     throw new Error('Subject not found.');
   }
@@ -156,18 +162,17 @@ export async function deleteSubject(id) {
   // Check if subject has any associated sessions
   let sessions = [];
   try {
-    sessions = await getAllByIndex(STORES.SESSIONS, 'subjectId', id);
-  } catch (_) {
-    // In case index lookup fails, fallback to getAll
-    const all = await getAll(STORES.SESSIONS);
+    const all = await getAllSessions();
     sessions = all.filter((s) => s.subjectId === id);
+  } catch (_) {
+    sessions = [];
   }
 
   if (sessions.length > 0) {
     // Preserve history: Archive the subject
     subject.archived = true;
     subject.updatedAt = new Date().toISOString();
-    await put(STORES.SUBJECTS, subject);
+    await fsSaveSubject(subject);
     notifySubjectsChanged();
     return {
       action: 'archived',
@@ -176,7 +181,7 @@ export async function deleteSubject(id) {
     };
   } else {
     // Safe to permanently delete
-    await remove(STORES.SUBJECTS, id);
+    await fsDeleteSubject(id);
     notifySubjectsChanged();
     return {
       action: 'deleted',
@@ -192,7 +197,7 @@ export async function deleteSubject(id) {
  * @returns {Promise<Object>}
  */
 export async function restoreSubject(id) {
-  const subject = await get(STORES.SUBJECTS, id);
+  const subject = await fsGetSubject(id);
   if (!subject) {
     throw new Error('Subject not found.');
   }
@@ -205,7 +210,7 @@ export async function restoreSubject(id) {
 
   subject.archived = false;
   subject.updatedAt = new Date().toISOString();
-  await put(STORES.SUBJECTS, subject);
+  await fsSaveSubject(subject);
   notifySubjectsChanged();
   return subject;
 }

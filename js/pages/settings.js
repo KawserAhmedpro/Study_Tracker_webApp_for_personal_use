@@ -10,7 +10,8 @@ import {
   deleteSubject,
   restoreSubject
 } from '../services/subjectService.js';
-import { get, put, STORES, DEFAULT_SETTINGS } from '../db/database.js';
+import { getSettings, saveSettings } from '../firebase/firestoreService.js';
+import { DEFAULT_SETTINGS } from '../models/validators.js';
 import { escapeHtml } from '../utils/formatUtils.js';
 import { toSeconds, secondsToTimeComponents } from '../utils/timeUtils.js';
 
@@ -24,12 +25,12 @@ export function renderSettings() {
         </div>
       </div>
 
-      <!-- Local Safety Banner -->
+      <!-- Cloud Synced Safety Banner -->
       <aside class="local-safety-banner" role="status">
         <span class="icon">${icon('shieldCheck', { size: 24 })}</span>
         <div>
-          <h2 class="local-safety-title">Local-First Storage</h2>
-          <p class="local-safety-text">Your study data is stored locally on this device/browser. Clearing browser/site data may remove your study history. Export a backup regularly to safeguard your records.</p>
+          <h2 class="local-safety-title">Cloud Synced & Secured</h2>
+          <p class="local-safety-text">Your study data is securely synchronized with your Firebase Cloud Firestore account. Access your stats from any device and export JSON backups anytime.</p>
         </div>
       </aside>
 
@@ -250,7 +251,7 @@ async function loadAndRenderGoal() {
   if (!hoursInput || !minutesInput) return;
 
   try {
-    const settings = await get(STORES.SETTINGS, 'app_settings') || DEFAULT_SETTINGS;
+    const settings = await getSettings();
     const { hours, minutes } = secondsToTimeComponents(settings.dailyGoalSeconds || 14400);
     hoursInput.value = hours;
     minutesInput.value = minutes;
@@ -277,10 +278,9 @@ function initGoalSaveButton() {
     }
 
     try {
-      const current = await get(STORES.SETTINGS, 'app_settings') || { ...DEFAULT_SETTINGS };
+      const current = await getSettings();
       current.dailyGoalSeconds = totalSec;
-      current.updatedAt = new Date().toISOString();
-      await put(STORES.SETTINGS, current);
+      await saveSettings(current);
       window.dispatchEvent(new CustomEvent('studytracker:settings-changed'));
       toast.success('Daily study goal updated.');
     } catch (err) {

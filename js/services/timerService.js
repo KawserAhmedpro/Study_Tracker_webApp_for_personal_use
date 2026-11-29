@@ -1,12 +1,18 @@
 /**
- * StudyTracker — Study Timer & Active Session Engine
- * Timestamp-based precision tracking with persistent recovery across reloads.
+ * StudyTracker — Study Timer & Active Session Engine (Cloud Firestore)
+ * Precision timestamp tracking with persistent cloud & local recovery.
  */
 
-import { get, put, remove, STORES } from '../db/database.js';
+import {
+  getActiveSession as fsGetActiveSession,
+  saveActiveSession as fsSaveActiveSession,
+  clearActiveSession as fsClearActiveSession
+} from '../firebase/firestoreService.js';
 import { getSubjectById } from './subjectService.js';
 import { saveSession } from './studyService.js';
 import { formatDigitalTimer } from '../utils/timeUtils.js';
+
+const LOCAL_STORAGE_KEY = 'studytracker_active_session';
 
 class TimerService {
   constructor() {
@@ -19,21 +25,36 @@ class TimerService {
     this.endTime = null;   // Timestamp ms
     this.intervalId = null;
     this.listeners = new Set();
-    this.originalDocTitle = document.title || 'StudyTracker — Local-First Study Time Tracker';
+    this.originalDocTitle = document.title || 'StudyTracker — Study Time Tracker';
     this.isInitialized = false;
   }
 
   /**
-   * Initializes timer service and restores any running or completed session from IndexedDB.
+   * Initializes timer service and restores any running or completed session from Firestore / local storage.
    * @returns {Promise<boolean>} True if active session was restored
    */
   async init() {
-    if (this.isInitialized) return this.status === 'running' || this.status === 'completed';
-    this.isInitialized = true;
     this.recoveredStatus = null;
 
     try {
-      const activeRecord = await get(STORES.ACTIVE_SESSION, 'current');
+      let activeRecord = null;
+      try {
+        activeRecord = await fsGetActiveSession();
+      } catch (err) {
+        // Fall back to local storage cache if network is slow or offline
+        const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+        if (cached) {
+          activeRecord = JSON.parse(cached);
+        }
+      }
+
+      if (!activeRecord) {
+        const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+        if (cached) {
+          activeRecord = JSON.parse(cached);
+        }
+      }
+
       if (activeRecord && activeRecord.startTime) {
         if (activeRecord.status === 'running') {
           this.status = 'running';
@@ -48,6 +69,7 @@ class TimerService {
           this._startTicker();
           this._updateGlobalPill();
           this._notifyListeners();
+          this.isInitialized = true;
           return true;
         } else if (activeRecord.status === 'completed' && activeRecord.endTime) {
           this.status = 'completed';
@@ -62,12 +84,15 @@ class TimerService {
           this._stopTicker();
           this._updateGlobalPill();
           this._notifyListeners();
+          this.isInitialized = true;
           return true;
         }
       }
     } catch (err) {
       console.warn('StudyTracker: Could not restore active timer:', err);
     }
+
+    this.isInitialized = true;
     return false;
   }
 
@@ -102,19 +127,24 @@ class TimerService {
     this.endTime = null;
     this.status = 'running';
 
-    // Persist active session immediately to IndexedDB
+    const sessionPayload = {
+      id: 'current',
+      subjectId: this.subjectId,
+      topic: this.topic,
+      taskId: this.taskId,
+      startTime: this.startTime,
+      status: 'running',
+      createdAt: new Date().toISOString()
+    };
+
+    // Cache locally immediately for instantaneous resilience
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(sessionPayload));
+
+    // Persist active session to Firestore
     try {
-      await put(STORES.ACTIVE_SESSION, {
-        id: 'current',
-        subjectId: this.subjectId,
-        topic: this.topic,
-        taskId: this.taskId,
-        startTime: this.startTime,
-        status: 'running',
-        createdAt: new Date().toISOString()
-      });
+      await fsSaveActiveSession(sessionPayload);
     } catch (err) {
-      console.error('Failed to persist active session to IndexedDB:', err);
+      console.warn('Could not sync active session to Cloud Firestore:', err);
     }
 
     this._startTicker();
@@ -132,20 +162,23 @@ class TimerService {
     this.status = 'completed';
     this._stopTicker();
 
-    // Persist completed state so review is preserved across tab refresh/close
+    const sessionPayload = {
+      id: 'current',
+      subjectId: this.subjectId,
+      topic: this.topic,
+      taskId: this.taskId,
+      startTime: this.startTime,
+      endTime: this.endTime,
+      status: 'completed',
+      updatedAt: new Date().toISOString()
+    };
+
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(sessionPayload));
+
     try {
-      await put(STORES.ACTIVE_SESSION, {
-        id: 'current',
-        subjectId: this.subjectId,
-        topic: this.topic,
-        taskId: this.taskId,
-        startTime: this.startTime,
-        endTime: this.endTime,
-        status: 'completed',
-        updatedAt: new Date().toISOString()
-      });
+      await fsSaveActiveSession(sessionPayload);
     } catch (err) {
-      console.error('Failed to persist stopped session state:', err);
+      console.warn('Could not sync stopped session to Cloud Firestore:', err);
     }
 
     this._updateGlobalPill();
@@ -176,8 +209,11 @@ class TimerService {
       notes: notes.trim()
     });
 
-    // Clear active session record from IndexedDB
-    await remove(STORES.ACTIVE_SESSION, 'current');
+    // Clear active session record from Firestore & local storage
+    try {
+      await fsClearActiveSession();
+    } catch (_) {}
+    localStorage.removeItem(LOCAL_STORAGE_KEY);
 
     this._resetState();
     return saved;
@@ -187,7 +223,10 @@ class TimerService {
    * Discards the completed session without saving.
    */
   async discardCompletedSession() {
-    await remove(STORES.ACTIVE_SESSION, 'current');
+    try {
+      await fsClearActiveSession();
+    } catch (_) {}
+    localStorage.removeItem(LOCAL_STORAGE_KEY);
     this._resetState();
   }
 
@@ -223,28 +262,27 @@ class TimerService {
   }
 
   /**
-   * Subscribes to timer state changes and ticks.
-   * @param {Function} listener
-   * @returns {Function} Unsubscribe function
+   * Resets internal state to idle and restores browser tab title.
    */
-  subscribe(listener) {
-    this.listeners.add(listener);
-    // Immediately fire with current state
-    try {
-      listener(this.getState());
-    } catch (e) {
-      console.error(e);
-    }
-
-    return () => {
-      this.listeners.delete(listener);
-    };
+  _resetState() {
+    this._stopTicker();
+    this.status = 'idle';
+    this.subjectId = null;
+    this.subject = null;
+    this.topic = '';
+    this.taskId = null;
+    this.startTime = null;
+    this.endTime = null;
+    document.title = this.originalDocTitle;
+    this._updateGlobalPill();
+    this._notifyListeners();
   }
 
   _startTicker() {
     this._stopTicker();
     this.intervalId = setInterval(() => {
       this._updateGlobalPill();
+      this._updateTabTitle();
       this._notifyListeners();
     }, 1000);
   }
@@ -256,19 +294,33 @@ class TimerService {
     }
   }
 
+  _updateTabTitle() {
+    if (this.status === 'running') {
+      const elapsed = this.getElapsedSeconds();
+      const timeStr = formatDigitalTimer(elapsed);
+      const subName = this.subject?.name || 'Study';
+      document.title = `(${timeStr}) ${subName} — StudyTracker`;
+    } else {
+      document.title = this.originalDocTitle;
+    }
+  }
+
   _updateGlobalPill() {
     const pill = document.getElementById('global-active-pill');
     const timeEl = document.getElementById('global-active-time');
+    if (!pill || !timeEl) return;
 
     if (this.status === 'running') {
-      const elapsed = this.getElapsedSeconds();
-      const formatted = formatDigitalTimer(elapsed);
-      if (pill) pill.classList.add('is-active');
-      if (timeEl) timeEl.textContent = formatted;
-      document.title = `(${formatted}) StudyTracker`;
+      pill.classList.add('is-active');
+      pill.classList.remove('is-completed-pending');
+      timeEl.textContent = formatDigitalTimer(this.getElapsedSeconds());
+    } else if (this.status === 'completed') {
+      pill.classList.add('is-active');
+      pill.classList.add('is-completed-pending');
+      timeEl.textContent = 'Session Review';
     } else {
-      if (pill) pill.classList.remove('is-active');
-      document.title = this.originalDocTitle;
+      pill.classList.remove('is-active');
+      pill.classList.remove('is-completed-pending');
     }
   }
 
@@ -278,24 +330,23 @@ class TimerService {
       try {
         listener(state);
       } catch (err) {
-        console.error('Error in timer listener:', err);
+        console.error('TimerService listener error:', err);
       }
     }
   }
 
-  _resetState() {
-    this._stopTicker();
-    this.status = 'idle';
-    this.subjectId = null;
-    this.subject = null;
-    this.topic = '';
-    this.taskId = null;
-    this.startTime = null;
-    this.endTime = null;
-    this._updateGlobalPill();
-    this._notifyListeners();
+  /**
+   * Subscribes a listener callback to timer state changes.
+   * @param {Function} callback
+   * @returns {Function} Unsubscribe function
+   */
+  subscribe(callback) {
+    this.listeners.add(callback);
+    callback(this.getState());
+    return () => {
+      this.listeners.delete(callback);
+    };
   }
 }
 
 export const timerService = new TimerService();
-export default timerService;
