@@ -7,8 +7,11 @@ import { formatTimeRange } from '../utils/dateUtils.js';
 import { getAllSubjects } from '../services/subjectService.js';
 import { openSubjectModal } from '../components/subjectModal.js';
 import { timerService } from '../services/timerService.js';
+import { getSettings } from '../firebase/firestoreService.js';
 
 let timerUnsubscribe = null;
+let currentTimerMode = 'stopwatch'; // 'stopwatch' | 'pomodoro'
+let customPomodoroMinutes = 25;
 
 export function renderTimer() {
   return `
@@ -16,13 +19,23 @@ export function renderTimer() {
       <div class="page-header">
         <div>
           <h1 class="page-title">Study Timer</h1>
-          <p class="page-subtitle">Focus on your studies with precise, timestamp-based local tracking.</p>
+          <p class="page-subtitle">Focus on your studies with precise, timestamp-based cloud tracking.</p>
         </div>
       </div>
 
       <div class="timer-layout">
         <!-- Active / Idle Timer Card -->
         <div class="timer-card" id="timer-main-card">
+          <!-- Timer Mode Toggle -->
+          <div class="timer-mode-selector" id="timer-mode-selector">
+            <button type="button" class="btn-timer-mode ${currentTimerMode === 'stopwatch' ? 'active' : ''}" id="btn-mode-stopwatch" data-mode="stopwatch">
+              Stopwatch
+            </button>
+            <button type="button" class="btn-timer-mode ${currentTimerMode === 'pomodoro' ? 'active' : ''}" id="btn-mode-pomodoro" data-mode="pomodoro">
+              Pomodoro (${customPomodoroMinutes}m)
+            </button>
+          </div>
+
           <div class="timer-state-badge" id="timer-badge">
             ${icon('clock', { size: 14 })}
             <span id="timer-badge-text">Ready to Focus</span>
@@ -166,23 +179,33 @@ function updateTimerUI(state) {
   const runningTopic = document.getElementById('timer-running-topic-name');
   const startBtn = document.getElementById('btn-timer-start');
   const stopBtn = document.getElementById('btn-timer-stop');
+  const modeSelector = document.getElementById('timer-mode-selector');
 
   if (!mainCard || !completeCard) return;
 
   if (state.status === 'running') {
     mainCard.style.display = 'flex';
     completeCard.style.display = 'none';
+    if (modeSelector) modeSelector.style.display = 'none';
 
-    if (clockEl) clockEl.textContent = formatDigitalTimer(state.elapsedSeconds);
+    if (clockEl) {
+      const displaySec = state.mode === 'pomodoro' ? state.remainingSeconds : state.elapsedSeconds;
+      clockEl.textContent = formatDigitalTimer(displaySec);
+    }
     if (badgeEl) badgeEl.classList.add('running');
-    if (badgeText) badgeText.textContent = 'Focusing...';
+    if (badgeText) {
+      badgeText.textContent = state.mode === 'pomodoro' ? '🍅 Pomodoro Focus...' : 'Focusing...';
+    }
 
     if (setupForm) setupForm.style.display = 'none';
     if (currentInfo) currentInfo.style.display = 'inline-flex';
 
     if (runningDot) runningDot.style.backgroundColor = state.subject?.color || 'var(--primary)';
     if (runningSub) runningSub.textContent = state.subject?.name || 'Subject';
-    if (runningTopic) runningTopic.textContent = state.topic ? `• ${state.topic}` : '';
+    if (runningTopic) {
+      const modeTag = state.mode === 'pomodoro' ? '[Pomodoro] ' : '';
+      runningTopic.textContent = `• ${modeTag}${state.topic || ''}`;
+    }
 
     if (startBtn) startBtn.style.display = 'none';
     if (stopBtn) stopBtn.style.display = 'inline-flex';
@@ -198,7 +221,10 @@ function updateTimerUI(state) {
     const revTimeRange = document.getElementById('review-timerange');
 
     if (revSubject) revSubject.textContent = state.subject?.name || 'Subject';
-    if (revTopic) revTopic.textContent = state.topic || 'General Study';
+    if (revTopic) {
+      const modeTag = state.mode === 'pomodoro' ? '[Pomodoro] ' : '';
+      revTopic.textContent = `${modeTag}${state.topic || 'General Study'}`;
+    }
     if (revDuration) revDuration.textContent = formatDuration(state.elapsedSeconds, { showSeconds: true, verbose: true });
     if (revTimeRange) revTimeRange.textContent = formatTimeRange(state.startTime, state.endTime);
 
@@ -206,10 +232,19 @@ function updateTimerUI(state) {
     // Idle state
     mainCard.style.display = 'flex';
     completeCard.style.display = 'none';
+    if (modeSelector) modeSelector.style.display = 'inline-flex';
 
-    if (clockEl) clockEl.textContent = '00:00:00';
+    if (clockEl) {
+      if (currentTimerMode === 'pomodoro') {
+        clockEl.textContent = formatDigitalTimer(customPomodoroMinutes * 60);
+      } else {
+        clockEl.textContent = '00:00:00';
+      }
+    }
     if (badgeEl) badgeEl.classList.remove('running');
-    if (badgeText) badgeText.textContent = 'Ready to Focus';
+    if (badgeText) {
+      badgeText.textContent = currentTimerMode === 'pomodoro' ? '🍅 Pomodoro Ready' : 'Ready to Focus';
+    }
 
     if (setupForm) setupForm.style.display = 'block';
     if (currentInfo) currentInfo.style.display = 'none';
@@ -222,6 +257,19 @@ function updateTimerUI(state) {
 export function initTimer() {
   populateTimerSubjects();
 
+  // Load custom Pomodoro duration from Firestore settings
+  getSettings().then(settings => {
+    if (settings && settings.pomodoroWorkMinutes) {
+      customPomodoroMinutes = settings.pomodoroWorkMinutes;
+      const pomoBtn = document.getElementById('btn-mode-pomodoro');
+      if (pomoBtn) pomoBtn.textContent = `Pomodoro (${customPomodoroMinutes}m)`;
+      if (timerService.status === 'idle' && currentTimerMode === 'pomodoro') {
+        const clockEl = document.getElementById('timer-clock');
+        if (clockEl) clockEl.textContent = formatDigitalTimer(customPomodoroMinutes * 60);
+      }
+    }
+  }).catch(() => {});
+
   // Clean previous subscription if any
   if (timerUnsubscribe) {
     timerUnsubscribe();
@@ -232,6 +280,34 @@ export function initTimer() {
   timerUnsubscribe = timerService.subscribe((state) => {
     updateTimerUI(state);
   });
+
+  // Mode switcher buttons
+  const btnStopwatch = document.getElementById('btn-mode-stopwatch');
+  const btnPomodoro = document.getElementById('btn-mode-pomodoro');
+
+  if (btnStopwatch && btnPomodoro) {
+    btnStopwatch.addEventListener('click', () => {
+      if (timerService.status === 'running') return;
+      currentTimerMode = 'stopwatch';
+      btnStopwatch.classList.add('active');
+      btnPomodoro.classList.remove('active');
+      updateTimerUI(timerService.getState());
+    });
+
+    btnPomodoro.addEventListener('click', () => {
+      if (timerService.status === 'running') return;
+      currentTimerMode = 'pomodoro';
+      btnPomodoro.classList.add('active');
+      btnStopwatch.classList.remove('active');
+      updateTimerUI(timerService.getState());
+    });
+  }
+
+  // Pomodoro interval completion listener
+  const handlePomodoroDone = () => {
+    toast.success('Pomodoro study interval completed! Excellent focus session.');
+  };
+  window.addEventListener('studytracker:pomodoro-completed', handlePomodoroDone);
 
   // Start button handler
   const startBtn = document.getElementById('btn-timer-start');
@@ -252,12 +328,22 @@ export function initTimer() {
       const topic = topicInput?.value || '';
       startBtn.disabled = true;
       try {
-        await timerService.start({ subjectId, topic });
-        toast.info('Study session started. Stay focused!');
+        await timerService.start({
+          subjectId,
+          topic,
+          mode: currentTimerMode,
+          pomodoroTargetSeconds: customPomodoroMinutes * 60
+        });
+        toast.info(currentTimerMode === 'pomodoro'
+          ? `Pomodoro started (${customPomodoroMinutes}m). Stay focused!`
+          : 'Study session started. Stay focused!');
       } catch (err) {
         toast.error(err.message || 'Failed to start timer.');
       } finally {
         startBtn.disabled = false;
+      }
+    });
+  }
       }
     });
   }
@@ -346,5 +432,6 @@ export function initTimer() {
       timerUnsubscribe = null;
     }
     window.removeEventListener('studytracker:subjects-changed', handleSubjectsChanged);
+    window.removeEventListener('studytracker:pomodoro-completed', handlePomodoroDone);
   };
 }

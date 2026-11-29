@@ -96,7 +96,8 @@ export function validateBackupData(data) {
   }
 
   // 1. Schema version check
-  if (typeof data.schemaVersion !== 'number' || data.schemaVersion <= 0) {
+  const schemaVer = typeof data.schemaVersion === 'number' ? data.schemaVersion : (typeof data.version === 'number' ? data.version : null);
+  if (!schemaVer || schemaVer <= 0) {
     errors.push('Missing or invalid schemaVersion in backup file.');
   }
 

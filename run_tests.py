@@ -73,7 +73,7 @@ def main():
     print(f"Test server running on port {PORT}")
 
     temp_dir = tempfile.mkdtemp()
-    target_test = sys.argv[1] if len(sys.argv) > 1 else "test_phase10.html"
+    target_test = sys.argv[1] if len(sys.argv) > 1 else "test_firestore_audit.html"
     test_url = f"http://localhost:{PORT}/{target_test}"
 
     cmd = [
@@ -85,10 +85,10 @@ def main():
         test_url
     ]
 
-    print("Launching browser for Phase 10 E2E tests...")
+    print(f"Launching browser for tests on {target_test}...")
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    finished = server_done.wait(timeout=20)
+    finished = server_done.wait(timeout=60)
     try:
         proc.terminate()
         proc.wait(timeout=2)

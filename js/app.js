@@ -75,9 +75,7 @@ class App {
         try {
           const userSettings = await getSettings();
           if (userSettings && userSettings.theme && userSettings.theme !== this.themePreference) {
-            if (!localStorage.getItem('studytracker_theme_pref')) {
-              this._applyTheme(userSettings.theme);
-            }
+            this._applyTheme(userSettings.theme);
           }
         } catch (_) {}
 
@@ -136,6 +134,9 @@ class App {
             timerService._resetState();
           } catch (_) {}
           localStorage.removeItem('studytracker_active_session');
+          if (this.currentUser?.uid) {
+            localStorage.removeItem(`studytracker_active_session_${this.currentUser.uid}`);
+          }
 
           // Tear down any active view cleanup handlers
           if (typeof this.currentCleanup === 'function') {

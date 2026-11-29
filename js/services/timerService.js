@@ -3,6 +3,7 @@
  * Precision timestamp tracking with persistent cloud & local recovery.
  */
 
+import { db, auth } from '../firebase/firebaseConfig.js';
 import {
   getActiveSession as fsGetActiveSession,
   saveActiveSession as fsSaveActiveSession,
@@ -12,11 +13,17 @@ import { getSubjectById } from './subjectService.js';
 import { saveSession } from './studyService.js';
 import { formatDigitalTimer } from '../utils/timeUtils.js';
 
-const LOCAL_STORAGE_KEY = 'studytracker_active_session';
+function getLocalStorageKey() {
+  const uid = auth.currentUser?.uid || 'anon';
+  return `studytracker_active_session_${uid}`;
+}
 
 class TimerService {
   constructor() {
     this.status = 'idle'; // 'idle' | 'running' | 'completed'
+    this.mode = 'stopwatch'; // 'stopwatch' | 'pomodoro'
+    this.pomodoroTargetSeconds = 1500; // 25 minutes default
+    this.pomodoroPhase = 'work'; // 'work' | 'break'
     this.subjectId = null;
     this.subject = null;
     this.topic = '';
@@ -30,32 +37,46 @@ class TimerService {
   }
 
   /**
-   * Initializes timer service and restores any running or completed session from Firestore / local storage.
+   * Initializes timer service and restores any running or completed session from Firestore.
    * @returns {Promise<boolean>} True if active session was restored
    */
   async init() {
     this.recoveredStatus = null;
+    const currentUid = auth.currentUser?.uid;
 
     try {
       let activeRecord = null;
+      // 1. Primary storage: Cloud Firestore
       try {
         activeRecord = await fsGetActiveSession();
       } catch (err) {
-        // Fall back to local storage cache if network is slow or offline
-        const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+        // Fall back to user-scoped local cache only if offline or network unavailable
+        const key = getLocalStorageKey();
+        const cached = localStorage.getItem(key);
         if (cached) {
-          activeRecord = JSON.parse(cached);
+          const parsed = JSON.parse(cached);
+          if (!currentUid || parsed.userId === currentUid || !parsed.userId) {
+            activeRecord = parsed;
+          }
         }
       }
 
       if (!activeRecord) {
-        const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+        const key = getLocalStorageKey();
+        const cached = localStorage.getItem(key);
         if (cached) {
-          activeRecord = JSON.parse(cached);
+          const parsed = JSON.parse(cached);
+          if (!currentUid || parsed.userId === currentUid || !parsed.userId) {
+            activeRecord = parsed;
+          }
         }
       }
 
       if (activeRecord && activeRecord.startTime) {
+        this.mode = activeRecord.mode || 'stopwatch';
+        this.pomodoroTargetSeconds = activeRecord.pomodoroTargetSeconds || 1500;
+        this.pomodoroPhase = activeRecord.pomodoroPhase || 'work';
+
         if (activeRecord.status === 'running') {
           this.status = 'running';
           this.subjectId = activeRecord.subjectId;
@@ -97,14 +118,16 @@ class TimerService {
   }
 
   /**
-   * Starts a new study session.
+   * Starts a new study session (Stopwatch or Pomodoro).
    * @param {Object} options
    * @param {string} options.subjectId
    * @param {string} [options.topic]
    * @param {string} [options.taskId]
+   * @param {'stopwatch'|'pomodoro'} [options.mode='stopwatch']
+   * @param {number} [options.pomodoroTargetSeconds=1500]
    * @returns {Promise<void>}
    */
-  async start({ subjectId, topic = '', taskId = null }) {
+  async start({ subjectId, topic = '', taskId = null, mode = 'stopwatch', pomodoroTargetSeconds = 1500 }) {
     if (this.status === 'running') {
       console.warn('Timer is already running.');
       return;
@@ -123,24 +146,31 @@ class TimerService {
     this.subject = subject;
     this.topic = (topic || '').trim();
     this.taskId = taskId || null;
+    this.mode = mode === 'pomodoro' ? 'pomodoro' : 'stopwatch';
+    this.pomodoroTargetSeconds = Number(pomodoroTargetSeconds) || 1500;
+    this.pomodoroPhase = 'work';
     this.startTime = Date.now();
     this.endTime = null;
     this.status = 'running';
 
     const sessionPayload = {
       id: 'current',
+      userId: auth.currentUser?.uid || null,
       subjectId: this.subjectId,
       topic: this.topic,
       taskId: this.taskId,
+      mode: this.mode,
+      pomodoroTargetSeconds: this.pomodoroTargetSeconds,
+      pomodoroPhase: this.pomodoroPhase,
       startTime: this.startTime,
       status: 'running',
       createdAt: new Date().toISOString()
     };
 
-    // Cache locally immediately for instantaneous resilience
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(sessionPayload));
+    // User-scoped cache
+    localStorage.setItem(getLocalStorageKey(), JSON.stringify(sessionPayload));
 
-    // Persist active session to Firestore
+    // Persist active session directly to Cloud Firestore users/{uid}/activeSession/current
     try {
       await fsSaveActiveSession(sessionPayload);
     } catch (err) {
@@ -164,16 +194,20 @@ class TimerService {
 
     const sessionPayload = {
       id: 'current',
+      userId: auth.currentUser?.uid || null,
       subjectId: this.subjectId,
       topic: this.topic,
       taskId: this.taskId,
+      mode: this.mode,
+      pomodoroTargetSeconds: this.pomodoroTargetSeconds,
+      pomodoroPhase: this.pomodoroPhase,
       startTime: this.startTime,
       endTime: this.endTime,
       status: 'completed',
       updatedAt: new Date().toISOString()
     };
 
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(sessionPayload));
+    localStorage.setItem(getLocalStorageKey(), JSON.stringify(sessionPayload));
 
     try {
       await fsSaveActiveSession(sessionPayload);
@@ -186,7 +220,7 @@ class TimerService {
   }
 
   /**
-   * Saves the completed study session and resets timer to idle.
+   * Saves the completed study session to Cloud Firestore users/{uid}/studySessions.
    * @param {Object} [options]
    * @param {string} [options.notes]
    * @returns {Promise<Object>}
@@ -213,7 +247,7 @@ class TimerService {
     try {
       await fsClearActiveSession();
     } catch (_) {}
-    localStorage.removeItem(LOCAL_STORAGE_KEY);
+    localStorage.removeItem(getLocalStorageKey());
 
     this._resetState();
     return saved;
@@ -226,7 +260,7 @@ class TimerService {
     try {
       await fsClearActiveSession();
     } catch (_) {}
-    localStorage.removeItem(LOCAL_STORAGE_KEY);
+    localStorage.removeItem(getLocalStorageKey());
     this._resetState();
   }
 
@@ -245,13 +279,27 @@ class TimerService {
   }
 
   /**
+   * Returns remaining seconds for Pomodoro mode.
+   * @returns {number}
+   */
+  getRemainingSeconds() {
+    if (this.mode !== 'pomodoro') return 0;
+    const elapsed = this.getElapsedSeconds();
+    return Math.max(0, this.pomodoroTargetSeconds - elapsed);
+  }
+
+  /**
    * Returns a snapshot of current timer state.
    * @returns {Object}
    */
   getState() {
     return {
       status: this.status,
+      mode: this.mode,
+      pomodoroTargetSeconds: this.pomodoroTargetSeconds,
+      pomodoroPhase: this.pomodoroPhase,
       elapsedSeconds: this.getElapsedSeconds(),
+      remainingSeconds: this.getRemainingSeconds(),
       subjectId: this.subjectId,
       subject: this.subject,
       topic: this.topic,
@@ -267,6 +315,7 @@ class TimerService {
   _resetState() {
     this._stopTicker();
     this.status = 'idle';
+    this.mode = 'stopwatch';
     this.subjectId = null;
     this.subject = null;
     this.topic = '';
@@ -281,6 +330,16 @@ class TimerService {
   _startTicker() {
     this._stopTicker();
     this.intervalId = setInterval(() => {
+      // In Pomodoro mode, automatically complete when countdown reaches 0
+      if (this.mode === 'pomodoro' && this.status === 'running') {
+        const remaining = this.getRemainingSeconds();
+        if (remaining <= 0) {
+          this.stop();
+          window.dispatchEvent(new CustomEvent('studytracker:pomodoro-completed'));
+          return;
+        }
+      }
+
       this._updateGlobalPill();
       this._updateTabTitle();
       this._notifyListeners();
@@ -296,10 +355,11 @@ class TimerService {
 
   _updateTabTitle() {
     if (this.status === 'running') {
-      const elapsed = this.getElapsedSeconds();
-      const timeStr = formatDigitalTimer(elapsed);
+      const displaySec = this.mode === 'pomodoro' ? this.getRemainingSeconds() : this.getElapsedSeconds();
+      const timeStr = formatDigitalTimer(displaySec);
       const subName = this.subject?.name || 'Study';
-      document.title = `(${timeStr}) ${subName} — StudyTracker`;
+      const modeLabel = this.mode === 'pomodoro' ? '[🍅 Pomodoro]' : '';
+      document.title = `(${timeStr}) ${modeLabel} ${subName} — StudyTracker`;
     } else {
       document.title = this.originalDocTitle;
     }
@@ -313,7 +373,8 @@ class TimerService {
     if (this.status === 'running') {
       pill.classList.add('is-active');
       pill.classList.remove('is-completed-pending');
-      timeEl.textContent = formatDigitalTimer(this.getElapsedSeconds());
+      const displaySec = this.mode === 'pomodoro' ? this.getRemainingSeconds() : this.getElapsedSeconds();
+      timeEl.textContent = formatDigitalTimer(displaySec);
     } else if (this.status === 'completed') {
       pill.classList.add('is-active');
       pill.classList.add('is-completed-pending');

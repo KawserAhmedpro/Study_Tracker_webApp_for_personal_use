@@ -57,6 +57,28 @@ export function renderSettings() {
           </div>
         </section>
 
+        <!-- Pomodoro Timer Settings -->
+        <section class="settings-section">
+          <div class="settings-section-header">
+            <h2 class="settings-section-title">
+              ${icon('clock', { size: 20 })}
+              <span>Pomodoro Timer Settings</span>
+            </h2>
+            <p class="settings-section-desc">Customize your focus and break interval durations stored in Cloud Firestore.</p>
+          </div>
+          <div style="display: flex; gap: 0.75rem; align-items: flex-end; max-width: 320px;">
+            <div class="form-group" style="flex: 1; margin-bottom: 0;">
+              <label for="setting-pomodoro-work" class="form-label">Focus (Min)</label>
+              <input type="number" id="setting-pomodoro-work" class="form-input" min="1" max="120" value="25" />
+            </div>
+            <div class="form-group" style="flex: 1; margin-bottom: 0;">
+              <label for="setting-pomodoro-break" class="form-label">Break (Min)</label>
+              <input type="number" id="setting-pomodoro-break" class="form-input" min="1" max="60" value="5" />
+            </div>
+            <button type="button" id="btn-save-pomodoro" class="btn btn-primary" style="height: 42px;">Save</button>
+          </div>
+        </section>
+
         <!-- Manage Subjects Section -->
         <section class="settings-section">
           <div class="settings-section-header" style="display: flex; justify-content: space-between; align-items: center;">
@@ -248,16 +270,55 @@ async function loadAndRenderSubjects() {
 async function loadAndRenderGoal() {
   const hoursInput = document.getElementById('setting-goal-hours');
   const minutesInput = document.getElementById('setting-goal-minutes');
-  if (!hoursInput || !minutesInput) return;
+  const pomoWorkInput = document.getElementById('setting-pomodoro-work');
+  const pomoBreakInput = document.getElementById('setting-pomodoro-break');
 
   try {
     const settings = await getSettings();
-    const { hours, minutes } = secondsToTimeComponents(settings.dailyGoalSeconds || 14400);
-    hoursInput.value = hours;
-    minutesInput.value = minutes;
+    if (hoursInput && minutesInput) {
+      const { hours, minutes } = secondsToTimeComponents(settings.dailyGoalSeconds || 14400);
+      hoursInput.value = hours;
+      minutesInput.value = minutes;
+    }
+    if (pomoWorkInput) {
+      pomoWorkInput.value = settings.pomodoroWorkMinutes || 25;
+    }
+    if (pomoBreakInput) {
+      pomoBreakInput.value = settings.pomodoroBreakMinutes || 5;
+    }
   } catch (err) {
-    console.error('Failed to load daily goal setting:', err);
+    console.error('Failed to load settings:', err);
   }
+}
+
+/**
+ * Initializes Pomodoro save button.
+ */
+function initPomodoroSaveButton() {
+  const btn = document.getElementById('btn-save-pomodoro');
+  if (!btn) return;
+
+  btn.addEventListener('click', async () => {
+    const workMin = parseInt(document.getElementById('setting-pomodoro-work')?.value, 10) || 25;
+    const breakMin = parseInt(document.getElementById('setting-pomodoro-break')?.value, 10) || 5;
+
+    if (workMin <= 0 || breakMin <= 0) {
+      toast.error('Pomodoro intervals must be at least 1 minute.');
+      return;
+    }
+
+    try {
+      const current = await getSettings();
+      current.pomodoroWorkMinutes = workMin;
+      current.pomodoroBreakMinutes = breakMin;
+      await saveSettings(current);
+      window.dispatchEvent(new CustomEvent('studytracker:settings-changed'));
+      toast.success('Pomodoro intervals saved.');
+    } catch (err) {
+      console.error('Failed to save pomodoro settings:', err);
+      toast.error('Failed to update Pomodoro intervals.');
+    }
+  });
 }
 
 /**
@@ -344,6 +405,7 @@ export function initSettings() {
   loadAndRenderSubjects();
   initThemeButtons();
   initGoalSaveButton();
+  initPomodoroSaveButton();
 
   const addBtn = document.getElementById('btn-add-subject-modal');
   if (addBtn) {

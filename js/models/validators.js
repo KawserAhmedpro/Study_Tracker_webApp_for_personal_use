@@ -5,8 +5,10 @@
 
 export const DEFAULT_SETTINGS = Object.freeze({
   dailyGoalSeconds: 14400, // 4 hours in canonical seconds
+  pomodoroWorkMinutes: 25,
+  pomodoroBreakMinutes: 5,
   theme: 'system',
-  schemaVersion: 1
+  schemaVersion: 2
 });
 
 /**
@@ -118,6 +120,12 @@ export function validateSettings(settings) {
   }
   if (settings.theme && settings.theme !== 'light' && settings.theme !== 'dark' && settings.theme !== 'system') {
     errors.push('theme must be "light", "dark", or "system"');
+  }
+  if (settings.pomodoroWorkMinutes !== undefined && (typeof settings.pomodoroWorkMinutes !== 'number' || settings.pomodoroWorkMinutes <= 0)) {
+    errors.push('pomodoroWorkMinutes must be a positive number');
+  }
+  if (settings.pomodoroBreakMinutes !== undefined && (typeof settings.pomodoroBreakMinutes !== 'number' || settings.pomodoroBreakMinutes <= 0)) {
+    errors.push('pomodoroBreakMinutes must be a positive number');
   }
   return { valid: errors.length === 0, errors };
 }

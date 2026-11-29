@@ -391,6 +391,7 @@ export async function getAllUserDataForExport(userId) {
 
   return {
     version: 2,
+    schemaVersion: 2,
     platform: 'firebase-firestore',
     exportedAt: new Date().toISOString(),
     userId: uid,
